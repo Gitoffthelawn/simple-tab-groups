@@ -82,8 +82,15 @@ How the documentation is kept:
   foreign pages and passes on nothing it got from the page.
 - **Load:** there can be more than 1500 tabs. No extra passes over the tabs and no extra API calls;
   where the snapshot at hand is enough, the tabs are not read again.
-- **Foreign data:** the add-on does not defend itself against data the user corrupted. But it never
-  corrupts correct data itself.
+- **Foreign data:** the add-on never corrupts correct data itself, and does not defend itself against
+  data changed by hand, by the user or by a script of theirs. What it does with data that is not
+  whole, by the first case that fits:
+  1. a gap a published older version of the add-on itself left — a migration entry fills it, the
+     working code never does;
+  2. a required key of the data is absent — the data is refused with an error the user sees; a
+     default in its place would hide the mistake;
+  3. anything else, as a value of another type or a part taken out by hand, is neither checked nor
+     mended, and the code may fail on it: checks of every shape would bury the code.
 - **The entry of data:** foreign data is checked where it enters the add-on; from there on modules
   trust its shape and do not check it again.
 
@@ -113,6 +120,8 @@ These decisions are deliberate and are not changed in passing.
 - Names are simple and say what is inside; the name of a method names the action and is clear
   without context. A constant is named by what it holds.
 - One `const` / `let` — one variable.
+- **No function call inside a ternary**, neither in its condition nor in a branch: a ternary chooses
+  between variables and plain values. A call goes into a `const` above it, or the choice is an `if`.
 - No duplication: what is common goes into one place. An export nobody calls is removed, except in
   universal modules.
 - A call is convenient for the caller: for one item and for a batch.

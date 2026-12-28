@@ -2,7 +2,8 @@ import {isFocusChange} from '../tabs.js';
 import {OPENER_KEYS} from '../opener.js';
 import {StripTest, threeWindows} from '../strip.js';
 
-export const note = `Round 45 - a tab that leaves its window, where the recorded runs did not listen to every event, four subjects.
+export const note = `Round 45 - a tab that leaves its window, where the recorded runs did not listen to every event, four subjects, and
+a tab tabs.move leaves where it is, the fifth.
 
 (A) tabs.move takes the ACTIVE tab of a window to another window, R45.01-R45.05. R14.07 and R14.16 moved such a tab
 and recorded the tab that became the active one, the right neighbour, but did not listen to tabs.onActivated: where
@@ -25,6 +26,11 @@ windows.onFocusChanged: the active tab dragged out of the window to empty space 
 one dragged out the same way (R45.12), such a tab dragged to another place of its strip (R45.13), the active tab
 dragged to another place of its strip (R45.14).
 
+(E) tabs.move of a tab the browser leaves where it is, R45.15-R45.17, which stand before the MANUAL tests: is such a
+tab in the answer of the call, and is any event told. The only tab of a window, moved inside its window (R45.15); a
+list into a window whose only tab goes first in the list, a tab of another window after it (R45.16); a tab sent
+across the edge of the pinned tabs, an unpinned one and a pinned one (R45.17).
+
 The line "<call> resolved" in a log stands where the promise of the call settled. windows.onFocusChanged prints the
 window by its name in the test, "none" for WINDOW_ID_NONE and "a window outside the test" for any other window of
 the browser; a tab of another window than the scene carries the name of its window in brackets. In R45.06-R45.08
@@ -32,7 +38,7 @@ and R45.11-R45.14 the events of every window of the browser are in the log: the 
 at its first events. Do not touch the mouse or the keyboard while R45.01-R45.10 run: the focus of the windows is
 their subject. In the MANUAL tests the user goes from the console to the scene window and back, and every such trip
 is a windows.onFocusChanged line: their expectations compare the other lines, and the two lines of the focus that
-follow windows.onCreated. Every test asserts the recorded facts: BEHAVIOR-MOVE-TABS.md §9 and §10,
+follow windows.onCreated. Every test asserts the recorded facts: BEHAVIOR-MOVE-TABS.md §9, §10 and §11,
 BEHAVIOR-CREATE-TABS.md §69, BEHAVIOR-OPENER.md §20 and §21.`;
 
 export const testClass = StripTest;
@@ -41,8 +47,12 @@ const LEAVE_WATCH = ['tabs.onDetached', 'tabs.onAttached', 'tabs.onActivated', '
 const LEAVE_KEYS = ['hidden', 'discarded', 'pinned', 'mutedInfo', 'openerTabId'];
 const LINK_WATCH = ['tabs.onUpdated', 'tabs.onRemoved', 'tabs.onDetached', 'tabs.onAttached', 'tabs.onActivated', 'windows.onFocusChanged'];
 const FOCUS_SPECS = ['tabs.onActivated', 'windows.onFocusChanged'];
+const STAY_WATCH = ['tabs.onMoved', 'tabs.onDetached', 'tabs.onAttached', 'tabs.onActivated', 'tabs.onUpdated'];
 
-const FOCUS_AFTER_LEAVE = 'the tab that takes the focus in the window the active tab left: the next visible tab to its right, as when it closes (BEHAVIOR-REMOVE-TABS.md §3), or another one';
+const NO_TAB_ANSWERED = 'no tab in the answer';
+const NOTHING_BUT_EMPTY_ANSWER = [`tabs.move resolved  ${NO_TAB_ANSWERED}`];
+
+const FOCUS_AFTER_LEAVE ='the tab that takes the focus in the window the active tab left: the next visible tab to its right, as when it closes (BEHAVIOR-REMOVE-TABS.md §3), or another one';
 
 // what a tab tells in the answer of a call that moved it
 const describeMoved = (t, tab) => `${t.known(tab.id)} index:${tab.index} active:${tab.active} hidden:${tab.hidden} discarded:${tab.discarded}${t.winTag(tab.windowId)}`;
@@ -65,16 +75,22 @@ async function noteFocus(t) {
     return inFocus;
 }
 
-// tabs.move with its resolve in the log, then every window of the test and the focus. lines - the log the recorded fact
-// gives, of - the § it is recorded in
-async function moveLogged(t, label, names, moveProperties, {snap = 'after', lines, of}) {
+// tabs.move with its resolve in the log; what the log told comes back. snap - the row of the scene window after it,
+// false for none
+async function moveRecorded(t, label, names, moveProperties, snap = false) {
     await t.step(label, async () => {
         const moved = await browser.tabs.move(t.ids(names), moveProperties);
 
-        t.record('tabs.move resolved', moved.map(tab => describeMoved(t, tab)).join(' | ') || 'no tab in the answer');
-    }, {snap: false});
+        t.record('tabs.move resolved', moved.map(tab => describeMoved(t, tab)).join(' | ') || NO_TAB_ANSWERED);
+    }, {snap});
 
-    const told = t.sequence();
+    return t.sequence();
+}
+
+// tabs.move with its resolve in the log, then every window of the test and the focus. lines - the log the recorded fact
+// gives, of - the § it is recorded in
+async function moveLogged(t, label, names, moveProperties, {snap = 'after', lines, of}) {
+    const told = await moveRecorded(t, label, names, moveProperties);
 
     await t.snapAll(snap);
 
@@ -446,6 +462,81 @@ export const tests = [
         t.expectRow('opener moved out (second)', ['s1*', 'p']);
         t.expectRow('opener came back (scene)', ['x*', 'c1', 'c2', 'p']);
         t.expectRow('c2 cleared', ['x*', 'c1', 'c2', 'p']);
+    },
+},
+
+{
+    id: 'R45.15',
+    title: 'tabs.move of the ONLY tab of a window inside its window - to its own index, to the end, past the end with the window named: is the tab in the answer, is any event told',
+    async run(t) {
+        await t.scene(['only']);
+        await t.requireScene(['only*']);
+
+        t.watch(STAY_WATCH, {updatedKeys: LEAVE_KEYS});
+        await t.snap('before');
+
+        const toldAtOwnIndex = await moveRecorded(t, 'tabs.move(only, {index: 0})  // only is the only tab of its window, it stands at 0', ['only'], {index: 0}, 'to its own index');
+        const toldAtEnd = await moveRecorded(t, 'tabs.move(only, {index: -1})  // the end of the strip', ['only'], {index: -1}, 'to the end');
+        const toldPastEnd = await moveRecorded(t, 'tabs.move(only, {windowId: scene, index: 5})  // its own window named, an index past the end', ['only'], {windowId: t.win, index: 5}, 'past the end');
+
+        t.note('"tabs.move resolved  no tab in the answer" - the browser left the tab out of the answer of the call; a line with the tab - the answer names it');
+        t.expect('the only tab of a window is in no answer, and no event is told (BEHAVIOR-MOVE-TABS.md §11)', [toldAtOwnIndex, toldAtEnd, toldPastEnd], [NOTHING_BUT_EMPTY_ANSWER, NOTHING_BUT_EMPTY_ANSWER, NOTHING_BUT_EMPTY_ANSWER]);
+        t.expectRow('to its own index', ['only*']);
+        t.expectRow('to the end', ['only*']);
+        t.expectRow('past the end', ['only*']);
+    },
+},
+
+{
+    id: 'R45.16',
+    title: 'tabs.move of a LIST into a window whose only tab goes first in the list, a tab of another window after it: which of the two the answer names, and where the second lands',
+    async run(t) {
+        const second = await sceneAndSecond(t, ['a', 'm']);
+
+        await t.requireScene(['a*', 'm']);
+
+        t.watch(STAY_WATCH, {updatedKeys: LEAVE_KEYS});
+        await t.snapAll('before');
+
+        const told = await moveRecorded(t, 'tabs.move([s1, m], {windowId: second, index: 0})  // s1 is the only tab of second, m is a tab of the scene window and not its active one', ['s1', 'm'], {windowId: second, index: 0});
+
+        await t.snapAll('after');
+        t.note('the answer names s1 and m - the only tab of a window is in the answer when the list brings a tab into its window; m alone - it is left out as in R45.15; the row "after (second)" tells where m landed: after s1, or at the index 0 the call named');
+        t.expect('the tab of the other window lands right after the only tab of the window, and the answer names it alone (BEHAVIOR-MOVE-TABS.md §11)', told, [
+            'tabs.onDetached  m  from index:1',
+            'tabs.onAttached  m  to index:1  [second]',
+            'tabs.move resolved  m index:1 active:false hidden:false discarded:false  [second]',
+        ]);
+        t.expectRow('after (scene)', ['a*']);
+        t.expectRow('after (second)', ['s1*', 'm']);
+    },
+},
+
+{
+    id: 'R45.17',
+    title: 'tabs.move of a tab ACROSS THE EDGE of the pinned tabs - an unpinned tab to an index among the pinned ones, a pinned tab to an index among the unpinned ones, and a pinned tab among the pinned ones, the control: is the tab moved, is it in the answer',
+    async run(t) {
+        await t.scene(['p', 'q', 'a', 'b']);
+        await browser.tabs.update(t.id('p'), {pinned: true});
+        await browser.tabs.update(t.id('q'), {pinned: true});
+        await t.requireScene(['p*(p)', 'q(p)', 'a', 'b']);
+
+        t.watch(STAY_WATCH, {updatedKeys: LEAVE_KEYS});
+        await t.snap('before');
+
+        const toldUnpinned = await moveRecorded(t, 'tabs.move(b, {index: 0})  // b is not pinned, index 0 is held by the pinned p', ['b'], {index: 0}, 'unpinned among the pinned');
+        const toldPinned = await moveRecorded(t, 'tabs.move(p, {index: 3})  // p is pinned, index 3 is held by b, which is not', ['p'], {index: 3}, 'pinned among the unpinned');
+        const toldControl = await moveRecorded(t, 'tabs.move(p, {index: 1})  // the control: the place of q, pinned too', ['p'], {index: 1}, 'pinned among the pinned');
+
+        t.note('"tabs.move resolved  no tab in the answer" with the row unchanged - the browser refused the move and left the tab out of the answer; a tab in the answer that stands at another index than the call named - the browser moved it as far as the edge');
+        t.expect('a tab sent across the edge of the pinned tabs is in no answer, and no event is told (BEHAVIOR-MOVE-TABS.md §11)', [toldUnpinned, toldPinned], [NOTHING_BUT_EMPTY_ANSWER, NOTHING_BUT_EMPTY_ANSWER]);
+        t.expect('a pinned tab moves among the pinned ones, and the answer names it (BEHAVIOR-MOVE-TABS.md §11)', toldControl, [
+            'tabs.onMoved  p  0 → 1',
+            'tabs.move resolved  p index:1 active:true hidden:false discarded:false',
+        ]);
+        t.expectRow('unpinned among the pinned', ['p*(p)', 'q(p)', 'a', 'b']);
+        t.expectRow('pinned among the unpinned', ['p*(p)', 'q(p)', 'a', 'b']);
+        t.expectRow('pinned among the pinned', ['q(p)', 'p*(p)', 'a', 'b']);
     },
 },
 

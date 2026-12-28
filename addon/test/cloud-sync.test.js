@@ -5,10 +5,12 @@
 // groups were told, whether the sync uploaded, and which keys of the data the cloud holds after it and in which order.
 // Of the merge of the groups two
 // things are checked: a key of a group and of the default group an older cloud did not hold, and a list of containers
-// of a group and of the default group; of the merge of the tabs, whether the list of the tabs of a group changed, and
-// what becomes of the title, the icon and the thumbnail of a tab. Of the merge of the containers three things are
+// of a group and of the default group; of the merge of the tabs, whether the list of the tabs of a group changed,
+// what becomes of the title, the icon and the thumbnail of a tab, and under which container and which address a tab
+// goes up and finds its pair (docs/DESIGN-CLOUD-UPLOAD.md §7). Of the merge of the containers four things are
 // checked: the first gist describes the containers of the default group, a tab keeps a container that has `default`
-// in its name, and a container the device lacks is created and stays described in the cloud. The last groups: what a
+// in its name, a container the device lacks is created and stays described in the cloud, and the cloud keeps a
+// description with an icon the browser has not. The last groups: what a
 // sync asked to trust the cloud does without a gist or without the file of the sync in a revision, and what is left
 // in the window of a loaded group the cloud archives, with the `unloaded` event of the groups.
 // A test that stands on no scenario says what happens, in lower case; most of them are the group `The inside of the
@@ -39,9 +41,9 @@ const reversed = object => Object.fromEntries(Object.entries(object).reverse());
 // a sync button of the page makes, and gives the result of the sync; `sync` is the same for a sync that must pass. A
 // test takes the cloud from the add-on itself: the first sync uploads its data, and the test puts it back changed, as an
 // upload of another device. `withEntriesOfTest`: the entries of migration-entries-prop.js, the add-on's own convert
-// nothing in a gist
-async function startAddon(t, stored = {}, {withEntriesOfTest = false, browser = {}} = {}) {
-    const profile = launch(t, {browser, storage: {local: {...await loadFreshData(t), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN, ...stored}}});
+// nothing in a gist; `extensions`: the other extensions of the profile
+async function startAddon(t, stored = {}, {withEntriesOfTest = false, browser = {}, extensions = []} = {}) {
+    const profile = launch(t, {browser, extensions, storage: {local: {...await loadFreshData(t), syncOptionsLocation: 'local', githubGistToken: GIST_TOKEN, ...stored}}});
     const page = profile.addon.open('/options/options.html'); // before the start: the add-on meets its tab as it reads the tabs
     const background = profile.addon.background();
 
@@ -1046,7 +1048,6 @@ describe('The inside of the sync', () => {
 });
 
 describe('The default container has one name in the cloud', () => {
-    // the stub names the default container of a tab `firefox-default` in any browser: the group has no tab
     test('A browser with another name of the default container', async t => {
         const {profile, background, gist, sync} = await startAddon(t, {}, {browser: {name: 'IceCat', vendor: 'GNU'}});
         const Constants = await background.import('/js/constants.js');
@@ -1267,6 +1268,600 @@ describe('The sync tells a container by its name, color and icon', () => {
         const savedGroup = groupOf(profile.snapshot().storage.local.groups, groupId);
 
         assert.deepEqual([savedGroup.isArchive, savedGroup.tabs.map(tab => tab.cookieStoreId)], [true, [container.cookieStoreId]]);
+    });
+});
+
+const OPEN_TAB_URL = 'https://example.com/of-the-group';
+const REOPENS = {ifDifferentContainerReOpen: true};
+
+// the add-on at work with the containers Work and Bank. `openTab` opens a tab on OPEN_TAB_URL, past the add-on;
+// `addGroupOfWork` makes a group of such tabs and then gives it the container Work with `groupKeys`: the tabs were open
+// before, so the group has reopened none of them. Another group opens its new tabs in Bank, so the cloud describes Bank
+async function startAddonWithContainers(t, launchOptions) {
+    const addon = await startAddon(t, {}, launchOptions);
+    const {profile, background} = addon;
+    const {contextualIdentities, tabs} = background.browser;
+    const Groups = await background.import('/js/groups.js');
+    const {cookieStoreId: workId} = await contextualIdentities.create({name: 'Work', icon: 'briefcase', color: 'orange'});
+    const {cookieStoreId: bankId} = await contextualIdentities.create({name: 'Bank', icon: 'dollar', color: 'green'});
+
+    await profile.settled();
+
+    async function openTab(createProperties = {}) {
+        const tab = await tabs.create({url: OPEN_TAB_URL, active: false, ...createProperties});
+
+        await profile.settled();
+
+        return tab;
+    }
+
+    async function addGroupOfWork(tabsOfGroup, groupKeys = {}) {
+        const {id: groupId} = await Groups.add(undefined, tabsOfGroup.map(({id}) => id), 'Of Work');
+        const {id: groupOfBankId} = await Groups.add(undefined, [], 'Of Bank');
+
+        await Groups.update(groupId, {newTabContainer: workId, ...groupKeys});
+        await Groups.update(groupOfBankId, {newTabContainer: bankId});
+        await profile.settled();
+
+        return groupId;
+    }
+
+    return {...addon, workId, bankId, openTab, addGroupOfWork};
+}
+
+// the open tabs on OPEN_TAB_URL, in the order of the strip
+const openTabsOfGroup = background => background.browser.tabs.query({url: OPEN_TAB_URL});
+
+const idAndCookieStoreId = ({id, cookieStoreId}) => [id, cookieStoreId];
+
+// the id the cloud gives the container of a name
+const cloudIdOf = (cloudData, name) => Object.values(cloudData.containers).find(container => container.name === name).cookieStoreId;
+
+// the name of the container the cloud names a tab by, null for a tab without a container
+const containerNameOf = (cloudData, cloudTab) => cloudData.containers[cloudTab.cookieStoreId]?.name ?? null;
+
+describe('A tab from the cloud opens in the container the cloud names', () => {
+    test('A tab of the cloud without a container, in a group with a container', async t => {
+        const TAB_URL = 'https://example.com/plain';
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const {contextualIdentities, tabs} = background.browser;
+        const Constants = await background.import('/js/constants.js');
+        const Groups = await background.import('/js/groups.js');
+        const {cookieStoreId: workId} = await contextualIdentities.create({name: 'Work', icon: 'briefcase', color: 'orange'});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [], 'Of Work');
+
+        await Groups.update(groupId, {newTabContainer: workId});
+        await sync();
+
+        // another device has a tab without a container in the group
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs = [{url: TAB_URL, title: 'Plain'}];
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [tab, ...otherTabs] = await tabs.query({url: TAB_URL});
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        assert.deepEqual([tab.cookieStoreId, otherTabs], [Constants.DEFAULT_COOKIE_STORE_ID, []]);
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.deepEqual((await tabs.query({url: TAB_URL})).map(({id}) => id), [tab.id]);
+    });
+
+    test('A group the cloud takes out of the archive', async t => {
+        const {profile, background, gist, Cloud, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const Groups = await background.import('/js/groups.js');
+        const tab = await openTab();
+        const groupId = await addGroupOfWork([tab], REOPENS);
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        await Groups.archiveToggle(groupId);
+        await profile.settled();
+
+        // another device holds the group out of the archive, its tab under the container of the group
+        groupOf(cloudData.groups, groupId).tabs[0].cookieStoreId = cloudIdOf(cloudData, 'Work');
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual((await openTabsOfGroup(background)).map(({cookieStoreId}) => cookieStoreId), [workId]);
+    });
+});
+
+describe('The cloud names a tab by the container its group gives it', () => {
+    for (const [row, getCookieStoreId] of [
+        ['no container', () => null],
+        ['the container `Bank`', ({bankId}) => bankId],
+    ]) {
+        test(`A tab the group has not reopened yet goes up under the container of the group: ${row}`, async t => {
+            const addon = await startAddonWithContainers(t);
+            const {background, gist, sync, openTab, addGroupOfWork} = addon;
+            const cookieStoreId = getCookieStoreId(addon);
+            const tab = await openTab({...cookieStoreId && {cookieStoreId}});
+            const groupId = await addGroupOfWork([tab], REOPENS);
+
+            await sync();
+
+            const cloudData = gist.read();
+            const [cloudTab] = groupOf(cloudData.groups, groupId).tabs;
+            const uploadsBefore = gist.uploads;
+
+            await sync();
+
+            assert.equal(containerNameOf(cloudData, cloudTab), 'Work');
+            assert.deepEqual((await openTabsOfGroup(background)).map(idAndCookieStoreId), [[tab.id, tab.cookieStoreId]]);
+            assert.equal(gist.uploads, uploadsBefore);
+        });
+    }
+
+    for (const [row, getCookieStoreId, expectedContainerName] of [
+        ['no container', () => null, null],
+        ['the container `Bank`', ({bankId}) => bankId, 'Bank'],
+    ]) {
+        test(`A tab the group does not decide for goes up under its own container: ${row}`, async t => {
+            const OTHER_EXTENSION = {id: 'other@example.com', name: 'Other'};
+            const addon = await startAddonWithContainers(t, {extensions: [OTHER_EXTENSION]});
+            const {background, gist, sync, openTab, addGroupOfWork} = addon;
+            const extensions = await background.browser.management.getAll();
+            const {hostPermissions: [pagesOfExtension]} = extensions.find(extension => extension.id === OTHER_EXTENSION.id);
+            const cookieStoreId = getCookieStoreId(addon);
+            const tab = await openTab({url: pagesOfExtension.replace('*', 'page.html'), ...cookieStoreId && {cookieStoreId}});
+            const groupId = await addGroupOfWork([tab], REOPENS);
+
+            await sync();
+
+            const cloudData = gist.read();
+            const [cloudTab] = groupOf(cloudData.groups, groupId).tabs;
+
+            assert.equal(containerNameOf(cloudData, cloudTab), expectedContainerName);
+        });
+    }
+
+    test('The cloud names a tab the device has not reopened yet', async t => {
+        const {profile, background, gist, Cloud, sync, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const tab = await openTab();
+        const groupId = await addGroupOfWork([tab], REOPENS);
+
+        await sync();
+
+        // another device has reopened the tab in the container of the group
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs[0].cookieStoreId = cloudIdOf(cloudData, 'Work');
+        gist.write(cloudData);
+
+        const createsBefore = profile.calls('tabs.create').length;
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual((await openTabsOfGroup(background)).map(idAndCookieStoreId), [[tab.id, tab.cookieStoreId]]);
+        assert.equal(profile.calls('tabs.create').length, createsBefore);
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+
+    for (const [cloudContainerName, trustName, trust, isUploaded] of [
+        [null, 'the cloud', 'TRUST_CLOUD', false],
+        [null, 'the local data', 'TRUST_LOCAL', true],
+        ['Bank', 'the cloud', 'TRUST_CLOUD', false],
+        ['Bank', 'the local data', 'TRUST_LOCAL', true],
+    ]) {
+        const row = `${cloudContainerName ? 'the container `Bank`' : 'no container'}, ${trustName}`;
+
+        test(`A cloud that names a tab as it stood: ${row}`, async t => {
+            const {background, gist, Cloud, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+            const tab = await openTab({cookieStoreId: workId});
+            const groupId = await addGroupOfWork([tab], REOPENS);
+
+            await sync();
+
+            // the cloud as a device that had not reopened the tab left it
+            const cloudData = gist.read();
+            const [cloudTab] = groupOf(cloudData.groups, groupId).tabs;
+
+            if (cloudContainerName) {
+                cloudTab.cookieStoreId = cloudIdOf(cloudData, cloudContainerName);
+            } else {
+                delete cloudTab.cookieStoreId;
+            }
+
+            gist.write(cloudData);
+
+            const uploadsBefore = gist.uploads;
+
+            await sync(Cloud[trust]);
+
+            const cloudDataAfter = gist.read();
+            const [cloudTabAfter] = groupOf(cloudDataAfter.groups, groupId).tabs;
+            const expectedContainerName = isUploaded ? 'Work' : cloudContainerName;
+
+            assert.deepEqual((await openTabsOfGroup(background)).map(idAndCookieStoreId), [[tab.id, workId]]);
+            assert.deepEqual([gist.uploads - uploadsBefore, containerNameOf(cloudDataAfter, cloudTabAfter)], [Number(isUploaded), expectedContainerName]);
+        });
+    }
+
+    test('One address in the container of the group and outside it', async t => {
+        const {background, gist, Cloud, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const tabWithoutContainer = await openTab();
+        const tabInWork = await openTab({cookieStoreId: workId});
+        const groupId = await addGroupOfWork([tabWithoutContainer, tabInWork], REOPENS);
+
+        await sync();
+
+        // another device holds one tab of the address
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs = [{url: OPEN_TAB_URL, title: 'Of the group', cookieStoreId: cloudIdOf(cloudData, 'Work')}];
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual((await openTabsOfGroup(background)).map(idAndCookieStoreId), [[tabWithoutContainer.id, tabWithoutContainer.cookieStoreId]]);
+    });
+
+    test('Two tabs of one address keep their openers', async t => {
+        const {background, gist, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const openerTab = await openTab({url: 'https://example.com/opener', cookieStoreId: workId});
+        const openedTab = await openTab({openerTabId: openerTab.id});
+        const tabWithoutOpener = await openTab({cookieStoreId: workId});
+
+        await addGroupOfWork([openerTab, openedTab, tabWithoutOpener], REOPENS);
+        await sync();
+
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        const {openerTabId} = await background.browser.tabs.get(tabWithoutOpener.id);
+
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.equal(openerTabId, undefined);
+    });
+
+    test('A container the group excludes', async t => {
+        const {background, gist, Cloud, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const {DEFAULT_COOKIE_STORE_ID} = await background.import('/js/constants.js');
+        const tab = await openTab();
+        const groupId = await addGroupOfWork([tab], {...REOPENS, excludeContainersForReOpen: [DEFAULT_COOKIE_STORE_ID]});
+
+        await sync();
+
+        // another device holds one more tab of the address, in the container of the group
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs.push({url: OPEN_TAB_URL, title: 'In Work', cookieStoreId: cloudIdOf(cloudData, 'Work')});
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [firstTab, createdTab, ...otherTabs] = await openTabsOfGroup(background);
+
+        assert.deepEqual([idAndCookieStoreId(firstTab), createdTab.cookieStoreId, otherTabs], [[tab.id, tab.cookieStoreId], workId, []]);
+    });
+
+    test('A group that keeps the containers of tabs', async t => {
+        const {background, gist, Cloud, sync, workId, openTab, addGroupOfWork} = await startAddonWithContainers(t);
+        const {DEFAULT_COOKIE_STORE_ID} = await background.import('/js/constants.js');
+        const tab = await openTab({cookieStoreId: workId});
+        const groupId = await addGroupOfWork([tab]);
+
+        await sync();
+
+        // another device holds the tab without a container
+        const cloudData = gist.read();
+
+        delete groupOf(cloudData.groups, groupId).tabs[0].cookieStoreId;
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [createdTab, ...otherTabs] = await openTabsOfGroup(background);
+
+        assert.deepEqual([createdTab.cookieStoreId, createdTab.id === tab.id, otherTabs], [DEFAULT_COOKIE_STORE_ID, false, []]);
+    });
+});
+
+describe('A sync names the first of the containers of one look', () => {
+    test('Two containers of the device look the same', async t => {
+        const TAB_URL = 'https://example.com/new';
+        const WORK = {name: 'Work', icon: 'briefcase', color: 'orange'};
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const {contextualIdentities, tabs} = background.browser;
+        const Groups = await background.import('/js/groups.js');
+        const {cookieStoreId: firstId} = await contextualIdentities.create(WORK);
+
+        await contextualIdentities.create(WORK);
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [], 'Of Work');
+
+        await Groups.update(groupId, {newTabContainer: firstId});
+        await sync();
+
+        // another device adds a tab of that container to the group
+        const cloudData = gist.read();
+        const cloudGroup = groupOf(cloudData.groups, groupId);
+
+        cloudGroup.tabs = [{url: TAB_URL, title: 'New', cookieStoreId: cloudGroup.newTabContainer}];
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        const cookieStoreIdOfGroup = groupOf(profile.snapshot().storage.local.groups, groupId).newTabContainer;
+        const cookieStoreIdsOfTabs = (await tabs.query({url: TAB_URL})).map(tab => tab.cookieStoreId);
+
+        assert.deepEqual([cookieStoreIdOfGroup, cookieStoreIdsOfTabs], [firstId, [firstId]]);
+    });
+});
+
+describe('The new tab page has one address in the cloud', () => {
+    const HOME_URL = 'about:home';
+    const NEW_TAB_URL = 'about:newtab';
+    const BLANK_URL = 'about:blank';
+
+    // a new window with the tab it opened with, `about:home`, in a group loaded there
+    async function addGroupOfNewWindow({profile, background}) {
+        const {tabs, windows} = background.browser;
+        const Groups = await background.import('/js/groups.js');
+        const {id: windowId} = await windows.create({});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(windowId, [], 'Of a new window');
+
+        await profile.settled();
+
+        const [homeTab] = await tabs.query({windowId});
+
+        assert.deepEqual([homeTab.url, homeTab.active], [HOME_URL, true]);
+
+        return {windowId, groupId, homeTab};
+    }
+
+    // a tab on the address `createProperties` give, in a group of its own
+    async function addGroupOfTab({profile, background}, createProperties) {
+        const Groups = await background.import('/js/groups.js');
+        const tab = await background.browser.tabs.create({active: false, ...createProperties});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [tab.id], 'Of a tab');
+
+        await profile.settled();
+
+        return {groupId};
+    }
+
+    for (const [row, shownUrl, addGroup, cloudUrl] of [
+        ['the page a new window opens with, `about:home`', HOME_URL, addGroupOfNewWindow, NEW_TAB_URL],
+        ['the new tab page, `about:newtab`', NEW_TAB_URL, addon => addGroupOfTab(addon, {}), NEW_TAB_URL],
+        ['`about:blank`', BLANK_URL, addon => addGroupOfTab(addon, {url: BLANK_URL}), BLANK_URL],
+    ]) {
+        test(`The address a tab goes up under: ${row}`, async t => {
+            const addon = await startAddon(t);
+            const {background, gist, sync} = addon;
+            const Groups = await background.import('/js/groups.js');
+            const {groupId} = await addGroup(addon);
+            const {group} = await Groups.load(groupId, true);
+
+            assert.deepEqual(group.tabs.map(({url}) => url), [shownUrl]);
+
+            await sync();
+
+            assert.deepEqual(groupOf(gist.read().groups, groupId).tabs.map(({url}) => url), [cloudUrl]);
+        });
+    }
+
+    test('A new tab from the cloud', async t => {
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const Groups = await background.import('/js/groups.js');
+        const {id: groupId} = await Groups.add(undefined, [], 'Of the cloud');
+        const tabsOfGroup = async () => (await Groups.load(groupId, true)).group.tabs;
+
+        await sync();
+
+        // another device has a new tab in the group
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs = [{url: NEW_TAB_URL, title: 'New Tab'}];
+        gist.write(cloudData);
+
+        const createsBefore = profile.calls('tabs.create').length;
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [tab, ...otherTabs] = await tabsOfGroup();
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        assert.deepEqual([tab.url, otherTabs, profile.calls('tabs.create').length - createsBefore], [NEW_TAB_URL, [], 1]);
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.deepEqual((await tabsOfGroup()).map(({id}) => id), [tab.id]);
+    });
+
+    test('A blank tab is no new tab', async t => {
+        const addon = await startAddon(t);
+        const {background, gist, Cloud, sync} = addon;
+        const {windowId, groupId, homeTab} = await addGroupOfNewWindow(addon);
+
+        await sync();
+
+        // another device created the tab of the window as a new tab, and has one more tab, a blank one
+        const cloudData = gist.read();
+
+        groupOf(cloudData.groups, groupId).tabs = [{url: NEW_TAB_URL, title: 'New Tab'}, {url: BLANK_URL, title: 'Blank'}];
+        gist.write(cloudData);
+        await sync(Cloud.TRUST_CLOUD);
+
+        const tabsOfWindow = await background.browser.tabs.query({windowId});
+        const blankTabs = tabsOfWindow.filter(tab => tab.url === BLANK_URL);
+        const tabOfWindow = tabsOfWindow.find(tab => tab.id === homeTab.id);
+
+        assert.equal(blankTabs.length, 1);
+        assert.equal(tabOfWindow?.url, HOME_URL);
+    });
+
+    test('The cloud names the tab of a new window as another device created it', async t => {
+        const SITE_URL = 'https://example.com/a';
+        const {profile, background, gist, Cloud, sync} = await startAddon(t);
+        const {tabs, windows} = background.browser;
+        const Groups = await background.import('/js/groups.js');
+        const {id: windowId} = await windows.create({});
+
+        await profile.settled();
+
+        const siteTab = await tabs.create({windowId, url: SITE_URL, active: false});
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(windowId, [], 'Of a new window');
+
+        await profile.settled();
+
+        const [homeTab] = await tabs.query({windowId});
+
+        assert.deepEqual([homeTab.url, homeTab.active], [HOME_URL, true]);
+
+        await sync();
+
+        // another device created the tab from the cloud, where it shows the new tab page, and uploaded it so
+        const cloudData = gist.read();
+        const cloudTabs = groupOf(cloudData.groups, groupId).tabs;
+
+        assert.deepEqual(cloudTabs.map(({url}) => url).with(0, NEW_TAB_URL), [NEW_TAB_URL, SITE_URL]);
+
+        cloudTabs[0].url = NEW_TAB_URL;
+        gist.write(cloudData);
+
+        const createsBefore = profile.calls('tabs.create').length;
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.deepEqual((await tabs.query({windowId})).map(({id}) => id), [homeTab.id, siteTab.id]);
+        assert.equal(profile.calls('tabs.create').length, createsBefore);
+        assert.equal(gist.uploads, uploadsBefore);
+    });
+});
+
+describe('The cloud keeps the description of a container', () => {
+    const TAB_URL = 'https://example.com/in-work';
+
+    // the first sync of a device with the containers `ownContainers`, then the cloud as a device with a newer browser
+    // leaves it: a group has a tab in the container Work, orange, with the icon `robot`
+    async function startWithCloudOfNewerBrowser(t, ownContainers = []) {
+        const addon = await startAddon(t);
+        const {profile, background, gist, sync} = addon;
+        const {contextualIdentities, tabs} = background.browser;
+        const Groups = await background.import('/js/groups.js');
+        const [{icon: firstIcon}] = await contextualIdentities.getSupportedIcons();
+
+        for (const container of ownContainers) {
+            await contextualIdentities.create(container);
+        }
+
+        await profile.settled();
+
+        const {id: groupId} = await Groups.add(undefined, [], 'On both sides');
+
+        await sync();
+
+        const cloudData = gist.read();
+
+        cloudData.containers['cloud-container-1'] = {name: 'Work', icon: 'robot', color: 'orange', cookieStoreId: 'cloud-container-1'};
+        groupOf(cloudData.groups, groupId).tabs = [{url: TAB_URL, title: 'In Work', cookieStoreId: 'cloud-container-1'}];
+        gist.write(cloudData);
+
+        return {
+            ...addon,
+            groupId,
+            firstIcon,
+            iconsInCloud: () => Object.values(gist.read().containers).map(({name, icon}) => [name, icon]),
+            containersOfDevice: () => contextualIdentities.query({}),
+            tabsOfGroup: () => tabs.query({url: TAB_URL}),
+        };
+    }
+
+    test('An icon the browser has not', async t => {
+        const {gist, Cloud, sync, firstIcon, iconsInCloud, containersOfDevice, tabsOfGroup} = await startWithCloudOfNewerBrowser(t);
+        const uploadsBefore = gist.uploads;
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [container, ...otherContainers] = await containersOfDevice();
+
+        assert.deepEqual([container.name, container.icon, otherContainers], ['Work', firstIcon, []]);
+        assert.deepEqual((await tabsOfGroup()).map(tab => tab.cookieStoreId), [container.cookieStoreId]);
+        assert.deepEqual([iconsInCloud(), gist.uploads], [[['Work', 'robot']], uploadsBefore]);
+    });
+
+    test('The sync after the container is created', async t => {
+        const {gist, Cloud, sync, containersOfDevice, tabsOfGroup} = await startWithCloudOfNewerBrowser(t);
+        const stateOfDevice = async () => [await containersOfDevice(), (await tabsOfGroup()).map(tab => tab.id)];
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const uploadsBefore = gist.uploads;
+        const stateBefore = await stateOfDevice();
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal(gist.uploads, uploadsBefore);
+        assert.deepEqual(await stateOfDevice(), stateBefore);
+    });
+
+    test('A tab opened in the created container', async t => {
+        const {profile, background, gist, Cloud, sync, groupId, iconsInCloud, containersOfDevice} = await startWithCloudOfNewerBrowser(t);
+        const Tabs = await background.import('/js/tabs.js');
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [container] = await containersOfDevice();
+        const tab = await background.browser.tabs.create({url: 'https://example.com/opened-here', cookieStoreId: container.cookieStoreId, active: false});
+
+        await profile.settled();
+        await Tabs.move([tab.id], groupId);
+        await profile.settled();
+
+        const uploadsBefore = gist.uploads;
+
+        await sync();
+
+        const cloudTabs = groupOf(gist.read().groups, groupId).tabs;
+
+        assert.equal(gist.uploads, uploadsBefore + 1);
+        assert.deepEqual([cloudTabs.length, new Set(cloudTabs.map(cloudTab => cloudTab.cookieStoreId)).size], [2, 1]);
+        assert.deepEqual(iconsInCloud(), [['Work', 'robot']]);
+    });
+
+    test('The device has a container of that name and color with another icon', async t => {
+        const {Cloud, sync, firstIcon, iconsInCloud, containersOfDevice, tabsOfGroup} = await startWithCloudOfNewerBrowser(t, [{name: 'Work', color: 'orange', icon: 'briefcase'}]);
+        const [ownContainer] = await containersOfDevice();
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        const [keptContainer, createdContainer, ...otherContainers] = await containersOfDevice();
+
+        assert.deepEqual([keptContainer, otherContainers], [ownContainer, []]);
+        assert.deepEqual([createdContainer.name, createdContainer.color, createdContainer.icon], ['Work', 'orange', firstIcon]);
+        assert.deepEqual((await tabsOfGroup()).map(tab => tab.cookieStoreId), [createdContainer.cookieStoreId]);
+        assert.deepEqual(iconsInCloud(), [['Work', 'robot']]);
+    });
+
+    test('The device has the container with the first icon', async t => {
+        const {Cloud, sync, firstIcon, iconsInCloud, containersOfDevice, tabsOfGroup} = await startWithCloudOfNewerBrowser(t, [{name: 'Work', color: 'orange', icon: 'fingerprint'}]);
+        const containersBefore = await containersOfDevice();
+
+        await sync(Cloud.TRUST_CLOUD);
+
+        assert.equal(containersBefore[0].icon, firstIcon);
+        assert.deepEqual(await containersOfDevice(), containersBefore);
+        assert.deepEqual((await tabsOfGroup()).map(tab => tab.cookieStoreId), [containersBefore[0].cookieStoreId]);
+        assert.deepEqual(iconsInCloud(), [['Work', 'robot']]);
     });
 });
 

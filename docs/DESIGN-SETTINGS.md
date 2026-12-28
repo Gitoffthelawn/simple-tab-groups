@@ -287,6 +287,21 @@ at the start of its turn. Closing the tabs can take seconds, and an edit of the 
 made on a page meanwhile would be overwritten by the copy from before it. Between the read and
 the write stands one save of the groups.
 
+The dialog of the default group saves as the dialog of a group does. It works on a copy made when
+it opens and tells the background only the keys the user changed in it, by comparing the copy
+with what it was at the opening. `Groups.updateDefault` reads the setting right before its write,
+lays those keys over it, drops a container and a group that are gone by then (`DESIGN-GROUPS.md`
+§8), takes out of the keys the ones that got the value of a clean group — the setting holds only
+what differs from a clean group — and saves. So a change the default group got
+while the dialog was open stays: what a sync brought, a group that was removed, a container that
+is gone. A key changed both in the dialog and elsewhere gets the value of the dialog.
+
+Everything in the background that reads `defaultGroupProps`, changes it and writes it back does so
+inside a turn of the queue of the groups: `Groups.updateDefault`, `Groups.remove`, the cleaning of
+the containers and a sync. `Settings.save` puts a value into the memory only after the write to
+the storage, so two such writers outside one queue would each read the value from before the
+other's write, and the later one would undo the earlier.
+
 A container that is gone leaves the default group as it leaves the groups (`DESIGN-GROUPS.md` §8):
 the setting is cleaned and saved together with the groups, in the same turn of the queue of the
 groups (`Groups.replaceGoneContainersInStorage`), when a container is removed and once
@@ -340,7 +355,11 @@ Subscribed to `Settings.on('changed.<key>')`:
   first, and no container carries that title yet. With the old title of the event the order of
   the two handlers does not matter. The first write of the key, a new install or a migration that
   adds it, brings no old title: no container carries a title to rename then, and the title only goes
-  into the memory. The restore of a backup names the title in the memory as the old one.
+  into the memory. The restore of a backup names the title in the memory as the old one. So does
+  the clearing of the add-on: it removes the setting with no event (§2), so before it removes the
+  data it renames the temporary containers by the title of a new install itself. A container left
+  under the former title would be an ordinary one after the reload: a temporary container is told
+  by its name alone.
 - `menus-tab.js`, `menus-link.js` and `menus-bookmark.js` — `showArchivedGroups`, the first two
   the key of their own menu as well; from `addListeners` to `removeListeners` of the background.
   A handler looks at the menu as it is, not at the change alone. The menu of a context is created
@@ -451,7 +470,7 @@ mixin knows nothing of the draft, and `settings.js` knows nothing of whose write
 
 **Who saves from a page.** A field, through its watcher. The settings menu of the popup and of
 the sidebar: it saves a switch directly and shows it when the event comes. The editor of the
-default group, `defaultGroupProps` (§6).
+default group does not save from its page: it asks the background (`Groups.updateDefault`, §6).
 
 Where the options of the sync are kept, `syncOptionsLocation`, is a field like any other, of the
 block of the sync: it is known as soon as the block is created and is saved whenever the user

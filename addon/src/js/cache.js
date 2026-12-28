@@ -242,6 +242,11 @@ export function getTabGroup(id) {
     return getValue(tabs, id, GROUP_KEY);
 }
 
+// the group in the session of a tab the cache has not seen yet (docs/DESIGN-CACHE.md §4)
+export async function loadTabGroup(id) {
+    return await loadValue(tabs, id, GROUP_KEY);
+}
+
 export async function removeTabGroup(id) {
     await removeValue(tabs, id, GROUP_KEY);
 }

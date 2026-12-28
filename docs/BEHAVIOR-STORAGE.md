@@ -1,7 +1,7 @@
 # Reference: `browser.storage` — the events (`storage.onChanged`) and the reads (`get`)
 
 Verified live on Firefox 156 (September 2026), §4–§6 on Firefox 160.0b5, §7–§8 on Firefox 161 (November 2026),
-§9–§10 on Firefox 162 (December 2026) and §11–§14 on Firefox 163 (December 2026), with the
+§9–§10 on Firefox 162 (December 2026) and §11–§17 on Firefox 163 (December 2026), with the
 throwaway test add-on (`test-addon/`), in a clean profile with no other add-ons. Every fact here is one browser build on one machine; a claim
 is as strong as the runs cited next to it, and no stronger.
 
@@ -14,10 +14,11 @@ the clock of the page (§4); a line `storage.local.set … resolved` is the mome
 write resolved in the background. An event whose changes object holds no key at all is printed as
 `no keys` (§8). A line `answer …` is what a read answered, by the two keys of its test: a key the
 answer has is printed with its type and value, a key the answer does not have as `absent` (§9).
-In §11–§14 the subject is the order of the keys: a line `written …` is a value as the test hands it
+In §11–§17 the subject is the order of the keys: a line `written …` is a value as the test hands it
 to the storage and a line `answer …` is what a read gave, every object by the path to it with the
 names of its keys in the order the object gives them; for a whole area the line names the keys of
-the test alone, in the order of the answer.
+the test alone, in the order of the answer. In §15–§17 a line `order …` under an answer names
+that order among the ones the test foresaw, with `=` between two names that stand for one order.
 
 **A new fact is appended as the next number at the end of "Verified facts". Numbers are never
 renumbered or reused** — code comments reference them by number (`docs/BEHAVIOR-STORAGE.md §1`).
@@ -447,7 +448,7 @@ again; the harness is a temporary add-on, loaded again after the restart:
     4ms  answer                the keys of the test: testOrderA, testOrderM, testOrderZ
 ```
 
-### 12. The keys of a whole area in the answer of `get()` come each area's own way: `storage.local` gives them by their names, `storage.session` in the order they were first written in, `storage.sync` in the order of their last write (R50.02, R50.04, R50.06, R50.07)
+### 12. The keys of a whole area in the answer of `get()` come each area's own way: `storage.local` gives them by their names, `storage.session` in the order they were first written in, `storage.sync` in the order of the writes, where one write of all the keys sets its own (R50.02, R50.04, R50.06, R50.07)
 
 Three keys are written one after another, a key a write, in the order `testOrderM`, `testOrderZ`,
 `testOrderA`, and the whole area is read. Then the three are written by one write in another order,
@@ -456,13 +457,14 @@ other tests, so the answer is judged by the three keys of the test.
 
 - **`storage.local`** answers `testOrderA`, `testOrderM`, `testOrderZ` both times: by the names of
   the keys, whatever the order of the writes. After a browser restart the answer is the same
-  (R50.07, the log under §11). The names tried differ in one capital letter, so the round does not
-  tell which order of names it is, the one of the code units or the one of a locale.
+  (R50.07, the log under §11). The names tried differ in one capital letter; which order of names
+  it is — §15.
 - **`storage.session`** answers `testOrderM`, `testOrderZ`, `testOrderA` both times: the order the
   keys were first written in, and the later write of the three in another order left it as it was.
 - **`storage.sync`** answers `testOrderM`, `testOrderZ`, `testOrderA` after the three writes and
-  `testOrderZ`, `testOrderM`, `testOrderA` after the one write: the order of the last write of the
-  keys. Whether a write of one key alone moves that key was not tried.
+  `testOrderZ`, `testOrderM`, `testOrderA` after the one write: the order of that write, which wrote
+  all the three. That is not the rule of every write: what a write does to the order, of one key
+  alone too — §16.
 
 ```text
 storage.local    get() after three writes, a key a write   the keys of the test: testOrderA, testOrderM, testOrderZ
@@ -513,6 +515,169 @@ not the order the keys were first written in and not the order of their names.
 the list. In the log a line of one event names its keys in that order, separated by `;` (the log
 of R50.02 under §12).
 
+### 15. `storage.local` gives the keys of a whole area by the code units of their names — a digit before a capital letter, a capital letter before `_`, `_` before a small letter, a letter outside ASCII after them all — and no write and no removal changes that (R50.08)
+
+Seven keys whose names differ in their last character alone — `b`, `é`, `_`, `B`, `z`, `1`, `a` —
+are written one after another, a key a write, and the whole area is read. The answer has them as
+`1`, `B`, `_`, `a`, `b`, `z`, `é`: by the codes of the characters, the order `sort()` gives strings
+without a comparator. An alphabet would have `a` before `B` and `é` before `z`.
+
+Then the key that is first in the answer is written alone, the fourth and the second key of the
+answer are written by one write, the first key is removed, and the removed key is written again.
+After each of them the answer has the keys the area holds in the same order: a write moves no key,
+and the removed key comes back to its place by the name.
+
+The names tried have no character outside the Basic Multilingual Plane, so the round does not tell
+the order of the UTF-16 code units from the order of the code points.
+
+```text
+    0ms  action                   storage.local.remove([testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera]) - the scene: the keys are not there
+    0ms  action                   storage.local.set, a key a write: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+   18ms  storage.local.onChanged  testOrderb  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   19ms  storage.local.onChanged  testOrderé  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   21ms  storage.local.onChanged  testOrder_  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   22ms  storage.local.onChanged  testOrderB  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   24ms  storage.local.onChanged  testOrderz  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   26ms  storage.local.onChanged  testOrder1  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+   26ms  storage.local.onChanged  testOrdera  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 1
+    0ms  action                   storage.local.get()
+    5ms  answer                   the keys of the test: testOrder1, testOrderB, testOrder_, testOrdera, testOrderb, testOrderz, testOrderé
+    5ms  order                    by the code units of the names
+    0ms  action                   storage.local.set({testOrder1: 2}) - one write of the key that is first in the answer
+    4ms  storage.local.onChanged  testOrder1  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 2
+    0ms  action                   storage.local.get()
+    5ms  answer                   the keys of the test: testOrder1, testOrderB, testOrder_, testOrdera, testOrderb, testOrderz, testOrderé
+    5ms  order                    every key where it was = by the code units of the names
+    0ms  action                   storage.local.set({testOrdera: 3, testOrderB: 3}) - one write of the fourth and the second key of the answer
+    5ms  storage.local.onChanged  testOrdera  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 3; testOrderB  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 3
+    0ms  action                   storage.local.get()
+    2ms  answer                   the keys of the test: testOrder1, testOrderB, testOrder_, testOrdera, testOrderb, testOrderz, testOrderé
+    2ms  order                    every key where it was = by the code units of the names
+    0ms  action                   storage.local.remove(testOrder1) - the removal of the key that is first in the answer
+    5ms  storage.local.onChanged  testOrder1  keys:[oldValue]  oldValue: number 2  newValue: absent
+    0ms  action                   storage.local.get()
+    2ms  answer                   the keys of the test: testOrderB, testOrder_, testOrdera, testOrderb, testOrderz, testOrderé
+    2ms  order                    the others close the gap = by the code units of the names
+    0ms  action                   storage.local.set({testOrder1: 4}) - the removed key written again
+    3ms  storage.local.onChanged  testOrder1  keys:[oldValue, newValue]  oldValue: undefined undefined  newValue: number 4
+    0ms  action                   storage.local.get()
+    4ms  answer                   the keys of the test: testOrder1, testOrderB, testOrder_, testOrdera, testOrderb, testOrderz, testOrderé
+    4ms  order                    the key is first, where it stood before its removal = by the code units of the names
+```
+
+### 16. A write of a key the area holds, a removal, and a write of the removed key: `storage.session` leaves every key where it was first written and has the key written anew as the last one; `storage.sync` has a key written over as the last one and puts the last key of the area in the place of a key that leaves (R50.09, R50.10)
+
+The steps of §15 in the other two areas. After the seven writes both answer in the order of the
+writes, `b`, `é`, `_`, `B`, `z`, `1`, `a` (§12). From there on:
+
+- **`storage.session`.** A write of a key the area holds moves nothing, of one key and of two by
+  one write. The removal of a key leaves the others in their order. The removed key written again
+  is the last one: a key stands where it was first written since its last removal.
+- **`storage.sync`.** A key written over leaves its place and becomes the last one, and the key
+  that was the last one takes the place it left: after the write of `b`, the first key, the answer
+  is `a`, `é`, `_`, `B`, `z`, `1`, `b`. One write of several keys does that key by key, in the
+  order of the written object: after `{B, é}` the answer is `a`, `B`, `_`, `b`, `z`, `1`, `é` —
+  `B` went last and `b` took its place, then `é` went last and `B` took its place. A removal does
+  the same without the write: `a`, the first key, is removed, and `é`, the last one, stands first.
+  The removed key written again is the last one. The three keys of §12 written by one write come
+  out in the order of that write by the same rule.
+
+`storage.session` (R50.09) and `storage.sync` (R50.10), what `get()` answered after each step:
+
+```text
+storage.session  get() after seven writes, a key a write           the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+storage.session  get() after set({testOrderb: 2})                  the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+storage.session  get() after set({testOrderB: 3, testOrderé: 3})   the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+storage.session  get() after remove(testOrderb)                    the keys of the test: testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+storage.session  get() after set({testOrderb: 4})                  the keys of the test: testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera, testOrderb
+storage.sync     get() after seven writes, a key a write           the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+storage.sync     get() after set({testOrderb: 2})                  the keys of the test: testOrdera, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrderb
+storage.sync     get() after set({testOrderB: 3, testOrderé: 3})   the keys of the test: testOrdera, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1, testOrderé
+storage.sync     get() after remove(testOrdera)                    the keys of the test: testOrderé, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1
+storage.sync     get() after set({testOrdera: 4})                  the keys of the test: testOrderé, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1, testOrdera
+```
+
+R50.10, `storage.sync`:
+
+```text
+    0ms  action                  storage.sync.remove([testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera]) - the scene: the keys are not there
+    1ms  storage.sync.onChanged  no keys
+    0ms  action                  storage.sync.set, a key a write: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+   18ms  storage.sync.onChanged  testOrderb  keys:[newValue]  oldValue: absent  newValue: number 1
+   21ms  storage.sync.onChanged  testOrderé  keys:[newValue]  oldValue: absent  newValue: number 1
+   24ms  storage.sync.onChanged  testOrder_  keys:[newValue]  oldValue: absent  newValue: number 1
+   26ms  storage.sync.onChanged  testOrderB  keys:[newValue]  oldValue: absent  newValue: number 1
+   28ms  storage.sync.onChanged  testOrderz  keys:[newValue]  oldValue: absent  newValue: number 1
+   29ms  storage.sync.onChanged  testOrder1  keys:[newValue]  oldValue: absent  newValue: number 1
+   30ms  storage.sync.onChanged  testOrdera  keys:[newValue]  oldValue: absent  newValue: number 1
+    0ms  action                  storage.sync.get()
+    4ms  answer                  the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+    4ms  order                   the order of the writes
+    0ms  action                  storage.sync.set({testOrderb: 2}) - one write of the key that is first in the answer
+   13ms  storage.sync.onChanged  testOrderb  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 2
+    0ms  action                  storage.sync.get()
+    2ms  answer                  the keys of the test: testOrdera, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrderb
+    2ms  order                   the written keys last, the last key in the place of each
+    0ms  action                  storage.sync.set({testOrderB: 3, testOrderé: 3}) - one write of the fourth and the second key of the answer
+   13ms  storage.sync.onChanged  testOrderB  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 3; testOrderé  keys:[oldValue, newValue]  oldValue: number 1  newValue: number 3
+    0ms  action                  storage.sync.get()
+    2ms  answer                  the keys of the test: testOrdera, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1, testOrderé
+    2ms  order                   the written keys last, the last key in the place of each
+    0ms  action                  storage.sync.remove(testOrdera) - the removal of the key that is first in the answer
+   16ms  storage.sync.onChanged  testOrdera  keys:[oldValue]  oldValue: number 1  newValue: absent
+    0ms  action                  storage.sync.get()
+    3ms  answer                  the keys of the test: testOrderé, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1
+    3ms  order                   the last key in the place of the removed one
+    0ms  action                  storage.sync.set({testOrdera: 4}) - the removed key written again
+   14ms  storage.sync.onChanged  testOrdera  keys:[newValue]  oldValue: absent  newValue: number 4
+    0ms  action                  storage.sync.get()
+    2ms  answer                  the keys of the test: testOrderé, testOrderB, testOrder_, testOrderb, testOrderz, testOrder1, testOrdera
+    2ms  order                   the key is last
+```
+
+### 17. One removal of a list of keys takes them out of `storage.sync` key by key in the order of the list, the last key of the area in the place of each (R50.11)
+
+The seven keys of §15 are written a key a write, and the area answers in the order of the writes,
+`b`, `é`, `_`, `B`, `z`, `1`, `a`. Then two removals, each of two keys by one call:
+
+- **A list that is not in the order of the area**, `[_, b]`, the third and the first key. The
+  answer is `1`, `é`, `a`, `B`, `z`: `_` left and `a`, the last key, took its place, then `b` left
+  and `1`, the last key by then, took its place. The keys taken in the order of the area, `b`
+  before `_`, would give `a`, `é`, `1`, `B`, `z`.
+- **A list in the order of the area**, `[1, a]`, the first and the third key of that answer. The
+  answer is `z`, `é`, `B`: `1` left and `z` took its place, then `a` left and `B` took its place.
+  The keys taken in the reverse order would give `B`, `é`, `z`.
+
+So a removal of a list is the removal of §16 done for each key of the list in its turn, as one
+write of several keys is the write of each (§16). Each removal came as one event with the keys in
+the order of the list (§14).
+
+```text
+    0ms  action                  storage.sync.remove([testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera]) - the scene: the keys are not there
+    1ms  storage.sync.onChanged  no keys
+    0ms  action                  storage.sync.set, a key a write: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+    8ms  storage.sync.onChanged  testOrderb  keys:[newValue]  oldValue: absent  newValue: number 1
+   13ms  storage.sync.onChanged  testOrderé  keys:[newValue]  oldValue: absent  newValue: number 1
+   16ms  storage.sync.onChanged  testOrder_  keys:[newValue]  oldValue: absent  newValue: number 1
+   18ms  storage.sync.onChanged  testOrderB  keys:[newValue]  oldValue: absent  newValue: number 1
+   20ms  storage.sync.onChanged  testOrderz  keys:[newValue]  oldValue: absent  newValue: number 1
+   22ms  storage.sync.onChanged  testOrder1  keys:[newValue]  oldValue: absent  newValue: number 1
+   23ms  storage.sync.onChanged  testOrdera  keys:[newValue]  oldValue: absent  newValue: number 1
+    0ms  action                  storage.sync.get()
+    2ms  answer                  the keys of the test: testOrderb, testOrderé, testOrder_, testOrderB, testOrderz, testOrder1, testOrdera
+    2ms  order                   the order of the writes
+    0ms  action                  storage.sync.remove([testOrder_, testOrderb]) - one removal of the third and the first key of the answer
+   14ms  storage.sync.onChanged  testOrder_  keys:[oldValue]  oldValue: number 1  newValue: absent; testOrderb  keys:[oldValue]  oldValue: number 1  newValue: absent
+    0ms  action                  storage.sync.get()
+    0ms  answer                  the keys of the test: testOrder1, testOrderé, testOrdera, testOrderB, testOrderz
+    0ms  order                   the last key in the place of each removed one, key by key in the order of the list
+    0ms  action                  storage.sync.remove([testOrder1, testOrdera]) - one removal of the first and the third key of the answer
+   15ms  storage.sync.onChanged  testOrder1  keys:[oldValue]  oldValue: number 1  newValue: absent; testOrdera  keys:[oldValue]  oldValue: number 1  newValue: absent
+    0ms  action                  storage.sync.get()
+    3ms  answer                  the keys of the test: testOrderz, testOrderé, testOrderB
+    3ms  order                   the last key in the place of each removed one, key by key in the order of the list
+```
+
 ---
 
 ## Conclusions for the add-on
@@ -554,12 +719,12 @@ of R50.02 under §12).
 - **A default of `undefined` is no way to ask for a key** (§10): `storage.local` leaves such a key
   out, but `storage.session` gives it as `undefined` and `storage.sync` as `null`, a value nobody
   wrote. A key is asked for by its name.
-- **A value keeps the order of its keys, a whole area does not keep the order of its writes** (§11,
-  §12): a group, its tabs and the default group come back from the storage with their keys in the
-  order they were written with, after a restart of the browser too — the storage adds no order of
-  its own and loses none. The top level is another matter: a read of the whole of `storage.local`
-  gives the keys by their names, so the object such a read returns says nothing of the order the
-  keys of the data were written in.
+- **A value keeps the order of its keys, the whole of `storage.local` does not keep the order of its writes** (§11,
+  §12, §15): a group, its tabs and the default group come back from the storage with their keys in
+  the order they were written with, after a restart of the browser too — the storage adds no order
+  of its own and loses none. The top level is another matter: a read of the whole of
+  `storage.local` gives the keys by the code units of their names, so the object such a read
+  returns says nothing of the order the keys of the data were written in.
 - **The rules of `storage.local` hold for `storage.session` and not for `storage.sync`** (§7, §8):
   the add-on listens to the events of `storage.local` only. A module that would listen to
   `storage.sync` tells a first write by the absence of `oldValue`, where `storage.local` gives it

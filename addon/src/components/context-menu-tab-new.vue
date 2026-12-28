@@ -1,7 +1,7 @@
 <script>
 import contextMenu from './context-menu.vue';
-import * as Constants from '/js/constants.js';
 import * as Containers from '/js/containers.js';
+import * as Tabs from '/js/tabs.js';
 
 export default {
     components: {
@@ -14,16 +14,11 @@ export default {
     },
     methods: {
         open(...args) {
-            let [, {group}] = args,
-                containers = Object.values(Containers.query({temporaryContainer: true}));
+            const [, {group}] = args;
 
-            if (group.ifDifferentContainerReOpen) {
-                containers = containers.filter(container => {
-                    return group.excludeContainersForReOpen.includes(container.cookieStoreId) ||
-                        group.newTabContainer === container.cookieStoreId ||
-                        container.cookieStoreId === Constants.TEMPORARY_CONTAINER;
-                });
-            }
+            // the containers a new tab of the group stays in (docs/DESIGN-GROUPS.md §9)
+            const containers = Object.values(Containers.query({temporaryContainer: true}))
+                .filter(({cookieStoreId}) => Tabs.getCookieStoreIdForNew({cookieStoreId}, group) === cookieStoreId);
 
             this.containers = Object.freeze(containers);
 

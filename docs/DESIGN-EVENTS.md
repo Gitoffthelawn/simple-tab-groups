@@ -19,7 +19,11 @@ top of a handler still sees the flag. Two flags can come later than the events t
 `skip.created` is set once `tabs.create` has resolved, and `skipTrackingWindow` of a restored
 window is set by `windows.onCreated`; `onCreated`, `onUpdated` and `onActivated` wait at their
 start (`Utils.wait(50–70)`) before they judge, and `onUpdated` reads the tab fresh from the
-browser after the wait — an operation may have started meanwhile. The attach and the detach of a
+browser after the wait — an operation may have started meanwhile. Before its wait `Tabs.onCreated`
+does one thing: it sets the mark of a fresh tab by the snapshot of the event and starts the read of
+the session of the tab, because the event with the address of the tab comes before the wait is
+over (`BEHAVIOR-CREATE-TABS.md` §23, `DESIGN-GROUPS.md` §9), and `Tabs.onUpdated` takes that mark
+off before its own skips. The attach and the detach of a
 move are muted per tab only: they can be delivered before `windows.onCreated`
 (`BEHAVIOR-TABGROUPS.md` §17), a window flag is always too late for them. A handler must remember
 that its snapshot of the tab may be older than reality. The mute covers what the add-on's own

@@ -745,6 +745,55 @@ describe('A changed setting takes effect at once', () => {
     });
 });
 
+describe('The default group is saved by the keys the user changed', () => {
+    // the add-on at work with `defaultGroupProps` in the storage, and the call the dialog of the default group makes
+    async function startWithDefaultGroup(t, defaultGroupProps) {
+        const {profile, page, PageSettings} = await startAddon(t);
+        const {sendMessageModule} = await connectPage(page);
+
+        await PageSettings.save({defaultGroupProps});
+        await profile.settled();
+
+        return {
+            profile,
+            PageSettings,
+            updateDefaultGroup: changes => sendMessageModule('Groups.updateDefault', changes),
+            storedDefaultGroup: () => profile.snapshot().storage.local.defaultGroupProps,
+        };
+    }
+
+    test('The default group changed while its dialog was open', async t => {
+        const {profile, PageSettings, updateDefaultGroup, storedDefaultGroup} = await startWithDefaultGroup(t, {title: 'Work {uid}', isSticky: true});
+
+        // the dialog is open; a sync brings another key
+        await PageSettings.save({defaultGroupProps: {title: 'Work {uid}', isSticky: true, discardTabsAfterHide: true}});
+        await profile.settled();
+
+        await updateDefaultGroup({title: 'Job {uid}'});
+        await profile.settled();
+
+        assert.deepEqual(storedDefaultGroup(), {title: 'Job {uid}', isSticky: true, discardTabsAfterHide: true});
+    });
+
+    test('A key set back to the value of a clean group', async t => {
+        const {profile, updateDefaultGroup, storedDefaultGroup} = await startWithDefaultGroup(t, {iconColor: 'rgb(1, 2, 3)', isSticky: true, catchTabRules: 'example'});
+
+        await updateDefaultGroup({iconColor: '', isSticky: false});
+        await profile.settled();
+
+        assert.deepEqual(storedDefaultGroup(), {catchTabRules: 'example'});
+    });
+
+    test('Two saves one after another', async t => {
+        const {profile, updateDefaultGroup, storedDefaultGroup} = await startWithDefaultGroup(t, {});
+
+        await Promise.all([updateDefaultGroup({isSticky: true}), updateDefaultGroup({discardTabsAfterHide: true})]);
+        await profile.settled();
+
+        assert.deepEqual(storedDefaultGroup(), {isSticky: true, discardTabsAfterHide: true});
+    });
+});
+
 describe('The inside of settings.js', () => {
     test('a save in the background reaches a page as one `changed` event, and `get` of the page gives the new value', async t => {
         const {profile, Settings} = await openSettings(t, {showArchivedGroups: true});

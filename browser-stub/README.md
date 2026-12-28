@@ -55,6 +55,8 @@ files of Firefox as they are, in `schema-browser/` and `schema-toolkit/` — eve
 - What the browser takes is not what a model knows. A model names the keys of an object it models,
   `checkModeledKeys(call, object, keys)`: a key with a value outside them throws `NotModeledError` — a property a new
   version of Firefox adds is not modeled until a model learns it.
+- What the schemas do not tell of a version stands in the code and is checked by hand with a new one: the preferences of
+  a new profile, `PREFERENCE_DEFAULTS` of `browser-stub.js`.
 - A branch of the schemas the port cannot run is not modeled: a CSS gradient of a theme, an `ImageData`, a content
   security policy, a background of `service_worker` alone; whether a page may load an address other than `http`,
   `https`, `blob` and its own pages. A shortcut key is checked as Firefox checks it (`ShortcutUtils.validate`, of
@@ -110,16 +112,16 @@ its key: `Invalid value of "platform" in the options of launch: android`.
 | - | - | - |
 | `time` | 2026-11-01 12:00 UTC | the moment the clock of the profile starts at, ms: the same at every run |
 | `platform` | `'win'` | the `os` of `runtime.getPlatformInfo()`: `'win'`, `'mac'` or `'linux'`; `navigator.platform` follows it: `'Win32'`, `'MacIntel'`, `'Linux x86_64'` |
-| `browser` | `{}` | the fields of `runtime.getBrowserInfo()` that differ from `{name: 'Firefox', vendor: 'Mozilla', version: '160.0'}` |
+| `browser` | `{}` | the fields of `runtime.getBrowserInfo()` that differ from `{name: 'Firefox', vendor: 'Mozilla', version: '160.0'}`. The names of the cookie stores follow the `name` and the `vendor`: `{name: 'IceCat', vendor: 'GNU'}` has `icecat-default` and `icecat-container-N` (`BEHAVIOR-CREATE-TABS.md` §73), any other pair `firefox-default` and `firefox-container-N` |
 | `locale` | `'en-US'` | the locale of the browser, `i18n.getUILanguage()`: `'ru'`, `'de-CH'`. The add-on answers with the messages of the nearest folder of `_locales`: `de_CH`, then `de`, then `default_locale`; an add-on without `default_locale` has no messages of its own. A manifest the browser does not install throws: a folder of `_locales` without `default_locale`, a `default_locale` without its folder |
 | `permissions` | `[]` | the optional permissions of the manifest that are granted from the start; a name that is not one of them throws |
 | `localStorage` | `{}` | `localStorage` of the add-on at the start: a key and its string, as the storage keeps it |
 | `storage` | `{}` | `browser.storage` of the add-on at the start: `{local, sync, session}`, a key and its value in each |
 | `installed` | `null` | what the start is for `runtime.onInstalled`: `{reason: 'install'}` or `{reason: 'update', previousVersion}`; `null` is a start of the browser, which gives no `runtime.onInstalled` and gives `runtime.onStartup` |
 | `extensions` | `[]` | the other extensions of the profile: `{id, name, enabled: true}` and whatever else `management` tells of each |
-| `containers` | `[]` | the containers of the profile: `{name, icon, color}` of each. The first one is `firefox-container-6`: a new profile of Firefox takes the ids 1–5 itself, for the four containers of the user and one of its own, which the stub leaves out |
+| `containers` | `[]` | the containers of the profile: `{name, icon, color}` of each. The first one is `firefox-container-6`, in IceCat `icecat-container-6`: a new profile of Firefox takes the ids 1–5 itself, for the four containers of the user and one of its own, which the stub leaves out |
 | `bookmarks` | `{}` | the bookmarks of the profile, by the id of a folder under the root: `{toolbar_____: [{title, url}, {title, children: […]}]}`. The root and its four folders are always there |
-| `browserSettings` | `{}` | the settings of the browser that differ from those of a new profile, `{newTabPosition: 'relatedAfterCurrent', verticalTabs: false}` |
+| `browserSettings` | `{}` | the settings of the browser that differ from those of a new profile, a name and the value `get` tells: `{newTabPosition: 'atEnd', 'colorManagement.mode': 'off'}`. Every setting of the schemas but `ftpProtocolEnabled` and `newTabPageOverride`, which no user changes; `homepageOverride` takes any string. What a new profile has is in `PREFERENCE_DEFAULTS` of `browser-stub.js`. A value the system never tells throws: `contextMenuShowEvent: 'mousedown'` on Windows |
 | `temporary` | `false` | the add-on is loaded as a temporary one. It does not live through a restart of the browser, so without `installed` its start is its reload: `runtime.onInstalled` with `{reason: 'update', previousVersion: <its version>, temporary: true}`; its first load is `installed: {reason: 'install'}` |
 | `manifest` | `{}` | the keys of `manifest.json` that differ from the file of the add-on: `{version: '8.0'}`, `{permissions: ['sessions']}`. A given key stands in place of the whole key of the file, a key given as `null` leaves the manifest. The stub treats the result as it treats a file: the schemas check it, and a manifest they refuse throws with the text of the browser; `runtime.getManifest()`, the names in `browser` and the `permissions` of this table follow it. The file on the disk is not touched |
 | `windows` | one normal window in focus with one tab on `about:blank` | the windows of the browser with their tabs, see "Windows and tabs" |
@@ -264,6 +266,9 @@ The time of a profile goes by itself: a test does not move it and does not wait 
   method of the tab strip is a reason to measure the fact in `test-addon`.
 - `profile.tab(name)` — the id of a tab `launch` named in its `windows`.
 - `profile.tabGroup(name)` — the id of a native group `launch` named in the `group` of its tabs.
+- `profile.cookieStore(name)` — the `cookieStoreId` of a container by the name `launch` gave it in `containers`,
+  whatever the add-on renamed it to since; without a name the one of the default store. Both are as the browser of the
+  profile names them. A name `launch` gave to no container or to several throws.
 - `profile.snapshot()` — a copy of the state of the profile, to compare two moments with `assert.deepEqual`: the
   windows with their tabs, their native groups and the values of `sessions`, `browser.storage` and `localStorage`, that
   of the pages in a container too, the containers, the bookmarks, the downloads and their files, the values of the
@@ -606,7 +611,7 @@ await background.browser.tabs.update(profile.tab('a'), {pinned: true});
 | `active` | the first tab that is visible and loaded | the active tab of its window |
 | `pinned`, `hidden`, `discarded`, `audible` | `false` | the state of the tab; a hidden or a discarded tab is not the active one |
 | `muted` | `false` | the user muted it |
-| `cookieStoreId` | `'firefox-default'` | the store of a container of the profile, `'firefox-container-6'` for the first |
+| `cookieStoreId` | the default store | the store of a container of the profile, `'firefox-container-6'` for the first, `'icecat-container-6'` in IceCat; the default store may be named too. A store the profile has not, one by the name of another browser among them, throws |
 | `lastAccessed` | the moment the profile starts at | the moment of its `lastAccessed`, ms |
 | `session` | `{}` | the values `sessions.setTabValue` of the add-on kept with it |
 | `group` | none | the name of the native group it is a tab of, which `profile.tabGroup(name)` gives the id by; the tabs of a group stand next to each other in one window, none of them pinned |
@@ -633,11 +638,20 @@ What the strip does, by the facts:
   batch comes out reversed (§4, §5, §9); `relatedAfterCurrent` with an `openerTabId` — right after the opener (§14),
   the next tab of the same opener after the one before it, and right after the opener again once the active tab left
   the opener and came back (`BEHAVIOR-OPENER.md` §19); otherwise the real end of the strip, past a hidden tail (§1,
-  §15). Without a `windowId` the tab goes to the normal window in focus (§6).
-- **A tab born pinned or muted** (§64, §65): a pinned tab lands at the end of the pinned ones whatever the setting
-  says, a batch in the order of its calls; its index is kept among the pinned tabs and is their end beyond them.
+  §15). Without a `windowId` the tab goes to the normal window in focus (§6). What follows the active tab under
+  `afterCurrent` is what the strip shows: the new tab lands before the next visible tab or the next native group, so past
+  the hidden tabs on the way, and after the pinned tabs when the active one is pinned (the Firefox sources:
+  `Tabbrowser.sys.mjs`, `#insertTabAtIndex`; `tabs.mjs`, `dragAndDropElements`).
+- **A tab born pinned or muted** (§64, §65): a pinned tab lands at the end of the pinned ones, a batch in the order of
+  its calls, whatever the setting says — but for `afterCurrent` while the active tab is a pinned one: then right after
+  the active tab, a batch reversed (the Firefox sources: `#insertTabAtIndex`). Its index is kept among the pinned tabs
+  and is their end beyond them.
   `tabs.onCreated` tells the pin or the sound already, a `tabs.onUpdated` repeats it before the answer, and before
   `tabs.onActivated` when the tab is born active — the temp tab of the add-on.
+- **The store a tab is created in** is the default one, or the one `cookieStoreId` names. The names are those of the
+  browser of the profile (the `browser` of `launch`), and the default store by the name another browser gives it is
+  refused, `Illegal cookieStoreId: <the id>`: `icecat-default` in Firefox, `firefox-default` in IceCat (§73). A container
+  that was removed is refused with `No cookie store exists with ID <the id>` (§60). `windows.create` refuses the same.
 - **What `tabs.create` and `tabs.update` take as a url** is the list of §16, §17, §20, §30, §31, §34, §37: a refused
   one rejects with `Illegal URL: <the url>` and creates nothing. The address is read against the page that calls,
   `'../manage/manage.html'` of the popup too, and the refusal names it as it is then (the Firefox sources:
@@ -773,7 +787,8 @@ await background.browser.tabGroups.update(profile.tabGroup('work'), {collapsed: 
   leaves with tabs which change their group: the window it left tells its next active tab first (§36).
 - **`tabs.create` with an index** puts the tab into the group of the tab that held the index, unless that tab is the
   first one of its group: then the new tab lands before the group, in none (§7, §25). Past the end of the strip it
-  is in no group (§10). Without an index under `afterCurrent` it is born in the group of the active tab (§10).
+  is in no group (§10). Without an index under `afterCurrent` it is born in the group of the active tab (§10), at its
+  end when no visible tab of the group follows the active one (the Firefox sources: `#insertTabAtIndex`).
   `tabs.onCreated` tells the group already, no `tabs.onUpdated` follows (§7). **With an opener that is in a group**
   the tab is born in that group, whatever the index: before the tab that holds the index when that is a tab of the
   group, else right after its last tab; without an index right after its opener, under `atEnd` at the end of the
@@ -909,7 +924,12 @@ defineMethod('runtime.getURL', {
 - **`browser.storage`**: the answer of a write comes before its events, every context of the add-on gets them, the
   writer too (`BEHAVIOR-STORAGE.md` §4, §5). `storage.sync` differs from `storage.local` and `storage.session` in the
   first write of a key and in the removal of an absent one (§8). A read answers with the keys the area holds (§9); a
-  default of `undefined` for a key that is not there is the one form every area answers its own way (§10).
+  default of `undefined` for a key that is not there is the one form every area answers its own way (§10). The keys
+  of a whole area come each area's own way: `storage.local` by the code units of the names, whatever is written and
+  removed (§12, §15); `storage.session` where each was first written, a removed key written again last; `storage.sync`
+  with a key written over as the last one and the last key of the area in the place of a key that leaves, a list of
+  keys taken out key by key in its order (§12, §16, §17).
+  Names with a character outside the Basic Multilingual Plane are not measured: here by the UTF-16 code units.
 - **A manifest without `browser_action` or `sidebar_action`** has no button or no sidebar: `browser` has no
   `browserAction` or `sidebarAction`, and `profile.user.clickButton()`, a command or a menu item that would open them
   throw.
@@ -941,8 +961,8 @@ storage.
 | `management.install`, `setEnabled`, `uninstallSelf` | not modeled | |
 | `i18n.getMessage`, `i18n.getUILanguage` | by the contract of the API | the Firefox sources: `LocaleData` of `ExtensionCommon.sys.mjs`, `ext-i18n.js` |
 | `i18n.detectLanguage`, `getAcceptLanguages`, `getPreferredSystemLanguages` | not modeled | |
-| `storage.local`, `storage.session`: `get`, `set`, `remove`, `onChanged`; `storage.onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §1–§7; the forms of `get` §9, §10 |
-| `storage.sync`: `get`, `set`, `remove`, `onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §8; the forms of `get` §9, §10 |
+| `storage.local`, `storage.session`: `get`, `set`, `remove`, `onChanged`; `storage.onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §1–§7; the forms of `get` §9, §10; the keys of a whole area §12, §15, §16 |
+| `storage.sync`: `get`, `set`, `remove`, `onChanged` | by a fact | `BEHAVIOR-STORAGE.md` §8; the forms of `get` §9, §10; the keys of a whole area §12, §16, §17 |
 | `storage.local`, `storage.session`, `storage.sync`: `clear` | by the contract of the API | MDN: every key is removed; its event is the one of a removal, not measured |
 | `getBytesInUse`, `getKeys` of every area; `storage.managed` | not modeled | |
 | `permissions.contains`, `request`, `remove`, `permissions.onAdded`, `onRemoved` | by a fact | `BEHAVIOR-API.md` §6, §7; the rest by the Firefox sources: `ext-permissions.js`, `ExtensionPermissions.sys.mjs`, `ExtensionCommon.sys.mjs` |
@@ -959,22 +979,22 @@ storage.
 | `menus.create`, `update`, `remove`, `removeAll` | by a fact | `BEHAVIOR-MENUS.md` §1–§5; the rest by the Firefox sources: `ext-menus.js`, `ExtensionMenus.sys.mjs`, `menus.json` |
 | `menus.onClicked` | by the contract of the API | the Firefox sources: `ext-menus.js`; the click is `profile.user.clickMenu` |
 | `menus.refresh`, `getTargetElement`, `menus.onShown`, `onHidden` | not modeled | |
-| `contextualIdentities.get`, `query`, `create`, `update`, `remove`, `contextualIdentities.onCreated`, `onUpdated`, `onRemoved` | by a fact | `BEHAVIOR-CREATE-TABS.md` §71: the event of `create`, `update` and `remove` comes before the answer of the call; the rest by the Firefox sources: `ext-contextualIdentities.js`, `ContextualIdentityService.sys.mjs` |
-| `contextualIdentities.move`, `getSupportedColors`, `getSupportedIcons`, `getSiteAssociation`, `setSiteAssociation`, `removeSiteAssociation`, `querySiteAssociations`, `contextualIdentities.onSiteAssociationChanged` | not modeled | |
-| `cookies.getAllCookieStores` | by a fact | `BEHAVIOR-CREATE-TABS.md` §60; the Firefox sources: `ext-cookies.js` |
+| `contextualIdentities.get`, `query`, `create`, `update`, `remove`, `contextualIdentities.onCreated`, `onUpdated`, `onRemoved` | by a fact | `BEHAVIOR-CREATE-TABS.md` §71: the event of `create`, `update` and `remove` comes before the answer of the call; §73: the names of the stores in IceCat; the rest by the Firefox sources: `ext-contextualIdentities.js`, `ContextualIdentityService.sys.mjs` |
+| `contextualIdentities.getSupportedColors`, `getSupportedIcons` | by a fact | `BEHAVIOR-CREATE-TABS.md` §74; the lists are those of Firefox 160, by the Firefox sources: `ContextualIdentityService.sys.mjs` |
+| `contextualIdentities.move`, `getSiteAssociation`, `setSiteAssociation`, `removeSiteAssociation`, `querySiteAssociations`, `contextualIdentities.onSiteAssociationChanged` | not modeled | |
+| `cookies.getAllCookieStores` | by a fact | `BEHAVIOR-CREATE-TABS.md` §60, §73; the Firefox sources: `ext-cookies.js` |
 | `cookies.get`, `getAll`, `remove`, `set`, `cookies.onChanged` | not modeled | |
 | `downloads.download`, `search`, `cancel`, `downloads.onCreated`, `onChanged` | by a fact | `BEHAVIOR-DOWNLOADS.md` §1–§7; the fields of an item and the refusals the doc does not have by the Firefox sources: `ext-downloads.js`, and the names of the files by `nsExternalHelperAppService.cpp` (`SanitizeFileName`) |
 | `downloads.erase`, `removeFile`, `show`, `showDefaultFolder`, `downloads.onErased` | by the contract of the API | the Firefox sources: `ext-downloads.js` |
 | `downloads.pause`, `resume`, `getFileIcon` | not modeled | |
 | `bookmarks.get`, `getTree`, `getSubTree`, `getChildren`, `search`, `create`, `update`, `move`, `remove`, `removeTree`, `bookmarks.onCreated`, `onChanged`, `onMoved`, `onRemoved` | by the contract of the API | the Firefox sources: `ext-bookmarks.js`, `Bookmarks.sys.mjs`, `PlacesUtils.sys.mjs`; the url of a bookmark by `BEHAVIOR-CREATE-TABS.md` §42 |
 | `bookmarks.getRecent` | not modeled | |
-| `browserSettings.newTabPosition`, `browserSettings.verticalTabs`: `get`, `set`, `clear`, `onChange` | by the contract of the API | the Firefox sources: `ext-browserSettings.js`, `ExtensionPreferencesManager.sys.mjs`, `ExtensionSettingsStore.sys.mjs`, `firefox.js` |
-| every other setting of `browserSettings` | not modeled | |
-| `tabs.create`, `tabs.onCreated` | by a fact | `BEHAVIOR-CREATE-TABS.md` §1–§6, §9, §11–§17, §20, §23, §30, §34, §37, §46, §60, §64, §65; `BEHAVIOR-OPENER.md` §1, §2, §12, §13, §19; `BEHAVIOR-TABGROUPS.md` §7, §10, §25, §30, §31; the checks the docs do not have by the Firefox sources: `ext-tabs.js` |
+| every setting of `browserSettings` and of `browserSettings.colorManagement`: `get`, `set`, `clear`, `onChange` | by the contract of the API | the Firefox sources: `ext-browserSettings.js`, `ExtensionPreferencesManager.sys.mjs`, `ExtensionSettingsStore.sys.mjs`, `Preferences.sys.mjs`, `Preferences.cpp`; the values of a new profile by `firefox.js`, `all.js` and `StaticPrefList.yaml` of Firefox 160; `newTabPageOverride` by `AboutNewTab.sys.mjs` and `BEHAVIOR-CREATE-TABS.md` §77, §78 |
+| `tabs.create`, `tabs.onCreated` | by a fact | `BEHAVIOR-CREATE-TABS.md` §1–§6, §9, §11–§17, §20, §23, §30, §34, §37, §46, §60, §64, §65, §73; `BEHAVIOR-OPENER.md` §1, §2, §12, §13, §19; `BEHAVIOR-TABGROUPS.md` §7, §10, §25, §30, §31; the checks the docs do not have by the Firefox sources: `ext-tabs.js`; under `afterCurrent` a pinned active tab, and hidden tabs after the active one with a visible tab or a group beyond them, by `Tabbrowser.sys.mjs`, `tabs.mjs` |
 | `tabs.get`, `tabs.getCurrent` | by a fact | `BEHAVIOR-ERRORS.md` §1, §2; `BEHAVIOR-API.md` §5; what a tab tells of itself by the Firefox sources: `ext-tabs-base.js`, `ext-browser.js` |
 | `tabs.query` | by the contract of the API | the Firefox sources: `ext-tabs-base.js`; `BEHAVIOR-CREATE-TABS.md` §61, `BEHAVIOR-REMOVE-TABS.md` §4; a `url` by the match patterns of MDN, a page of an extension too: a published add-on looks for its own pages so |
 | `tabs.update`, `tabs.onUpdated`, `tabs.onActivated`, `tabs.onMoved` | by a fact | `BEHAVIOR-CREATE-TABS.md` §23, §31, §37, §47, §53, §58; `BEHAVIOR-TABGROUPS.md` §19, §37; `BEHAVIOR-OPENER.md` §3, §7, §10, §17, §20; `BEHAVIOR-ERRORS.md` §1, §2; the sound by the Firefox sources: `ext-tabs.js`, `ext-browser.js` |
-| `tabs.move`, `tabs.onDetached`, `tabs.onAttached` | by a fact | `BEHAVIOR-MOVE-TABS.md` §1–§5, §7–§9; `BEHAVIOR-TABGROUPS.md` §1, §2, §4, §11, §16, §20, §21, §31, §32, §36; `BEHAVIOR-OPENER.md` §7, §9, §21; the steps of a list, the only tab of a window and the edge of the pinned tabs by the Firefox sources: `ext-tabs.js`; a tab of another window at the index of the first tab of a group by `Tabbrowser.sys.mjs`, `adoptTab` |
+| `tabs.move`, `tabs.onDetached`, `tabs.onAttached` | by a fact | `BEHAVIOR-MOVE-TABS.md` §1–§5, §7–§9, §11; `BEHAVIOR-TABGROUPS.md` §1, §2, §4, §11, §16, §20, §21, §31, §32, §36; `BEHAVIOR-OPENER.md` §7, §9, §21; the steps of a list by the Firefox sources: `ext-tabs.js`; a tab of another window at the index of the first tab of a group by `Tabbrowser.sys.mjs`, `adoptTab` |
 | `tabs.hide`, `tabs.show` | by a fact | `BEHAVIOR-TABGROUPS.md` §9, §24; `BEHAVIOR-CREATE-TABS.md` §62; `BEHAVIOR-OPENER.md` §4; a pinned tab and a tab that is not hidden by the Firefox sources: `Tabbrowser.sys.mjs` |
 | `tabs.discard` | by the contract of the API | the Firefox sources: `ext-tabs.js`, `Tabbrowser.sys.mjs`; what a discarded tab keeps by `BEHAVIOR-CREATE-TABS.md` §30, §58, `BEHAVIOR-OPENER.md` §5 |
 | `tabs.remove`, `tabs.onRemoved` | by a fact | `BEHAVIOR-REMOVE-TABS.md` §1–§6; `BEHAVIOR-OPENER.md` §18; `BEHAVIOR-TABGROUPS.md` §26, §33; the order of a list by the Firefox sources: `removeTabs`, `removeTabGroup` |
@@ -984,7 +1004,7 @@ storage.
 | `tabGroups.move`, `tabGroups.onMoved` | by a fact | `BEHAVIOR-TABGROUPS.md` §28; the events of a group the user drags or moves to a new window: §14, §16, §17; a window that is not a normal one, refused by the Firefox sources: `ext-tabGroups.js` |
 | `tabs.reload`, `duplicate`, `highlight`, `moveInSuccession`, `warmup`, `connect`, `executeScript`, `insertCSS`, `removeCSS`, `detectLanguage`, `toggleReaderMode`, `captureTab`, `captureVisibleTab`, `getZoom`, `setZoom`, `getZoomSettings`, `setZoomSettings`, `goBack`, `goForward`, `print`, `printPreview`, `saveAsPDF`; `tabs.onHighlighted`, `onReplaced`, `onZoomChange` | not modeled | |
 | `windows.get`, `getCurrent`, `getLastFocused`, `getAll` | by a fact | `BEHAVIOR-ERRORS.md` §1; `BEHAVIOR-CREATE-TABS.md` §61; what a window tells of itself by the Firefox sources: `ext-windows.js`, `ext-tabs-base.js` |
-| `windows.create`, `windows.onCreated` | by a fact | `BEHAVIOR-CREATE-TABS.md` §6, §8, §26, §27, §61, §66, §69; what is refused by the Firefox sources: `ext-windows.js` |
+| `windows.create`, `windows.onCreated` | by a fact | `BEHAVIOR-CREATE-TABS.md` §6, §8, §26, §27, §61, §66, §69; a `cookieStoreId` is refused as `tabs.create` refuses it (§60, §73), not measured for a window; what else is refused by the Firefox sources: `ext-windows.js` |
 | `windows.update`, `windows.remove`, `windows.onRemoved`, `windows.onFocusChanged` | by a fact | `BEHAVIOR-CREATE-TABS.md` §66, §67; `BEHAVIOR-REMOVE-TABS.md` §1, §6; the title preface and what is refused by the Firefox sources: `ext-windows.js` |
 | `sessions.setTabValue`, `getTabValue`, `removeTabValue`, `setWindowValue`, `getWindowValue`, `removeWindowValue` | by the contract of the API | the Firefox sources: `ext-sessions.js`; a tab and a window that are gone by `BEHAVIOR-CREATE-TABS.md` §29 |
 | `sessions.restore` | by a fact | `BEHAVIOR-CREATE-TABS.md` §27–§29, §33; `BEHAVIOR-OPENER.md` §15, §16; `BEHAVIOR-TABGROUPS.md` §18; which closed thing an id or no id names, the index of a tab, what is refused, and the answer against the events by the Firefox sources: `ext-sessions.js`, `SessionStore.sys.mjs` |
@@ -1021,14 +1041,15 @@ is no call of the add-on to throw into, the profile records one.
   elsewhere — recorded when the add-on listens to `onErrorOccurred` or `onCompleted`;
 - `tabs.create`: an address of a kind `BEHAVIOR-CREATE-TABS.md` §16 has not (`blob:`, `resource:`, an `about:` page it
   does not list); an address over the length limit that has a user name; a page of the add-on that is not a file of
-  it; a page of a disabled extension; a `cookieStoreId` that is neither the default one nor the one of a container; a
+  it; a page of a disabled extension; a `cookieStoreId` that is neither a default store nor the one of a container by
+  the names of the browser of the profile, so `firefox-container-6` in IceCat too, the same for `windows.create`; a
   tab in a window that is not a normal one; a tab born muted and active, or muted and pinned: the order of its
-  events; a tab born pinned with an opener, or pinned without an index while the active tab is pinned. Without an
-  index: with an opener under `afterCurrent` or `atEnd`, with a hidden or a pinned opener; with an opener that has a
-  tab of its own already, unless the opener is the active tab and since its last tab was created that way the strip
-  of the window did not change, got a tab without a link right after the opener, or saw the active tab go to another
-  tab and back. Under `afterCurrent` with a hidden tab right after the active one and a visible one beyond it, or
-  with the active tab among the pinned ones and another pinned tab after it;
+  events; a tab born pinned with an opener, or pinned without an index under `afterCurrent` while the active tab is in
+  a native group: by the Firefox sources (`#insertTabAtIndex`) the browser puts it into that group, pinned, and what a
+  pinned tab of a group tells is not measured. Without an index: with an opener under `afterCurrent` or `atEnd`, with
+  a hidden or a pinned opener; with an opener that has a tab of its own already, unless the opener is the active tab
+  and since its last tab was created that way the strip of the window did not change, got a tab without a link right
+  after the opener, or saw the active tab go to another tab and back;
 - `tabs.update`: `autoDiscardable`, `highlighted`, `successorTabId`; an address nothing is loaded for (`about:blank`,
   `ftp:`, a page of an extension the browser does not know); the activation of a hidden tab, and of a discarded tab
   on an address nothing is loaded for; the pin of a hidden tab; the unpin of a tab that has pinned tabs after it; a
@@ -1049,7 +1070,7 @@ is no call of the add-on to throw into, the profile records one.
     the call whose index is less than the index the first tab of the group has in its own window;
   - `tabs.create` with an opener that is hidden, or in a collapsed group; without an index after a tab of its opener
     that is in a group while the opener is in none; a tab born in a collapsed group as the active tab or without an
-    index; `afterCurrent` with only hidden tabs after the active one, the active tab or one of them in a group;
+    index;
   - the last tabs of a group that leave their window together with the active tab of a window, by `tabs.move`,
     `windows.create({tabId})` or `profile.user.detachTab`; a move into a window with a collapsed group of tabs of
     that window and of another one; a move that leaves a window without a visible tab, into a window with a group,
@@ -1120,7 +1141,9 @@ is no call of the add-on to throw into, the profile records one.
   is not of the form of an id; `getChildren` and `getSubTree` of an id no bookmark has; an update or a move of a
   folder under the root; the address of a page of an extension that is not named by a uuid; the titles of the folders
   under the root in a browser that is not English;
-- `browserSettings`: a call for the private windows;
+- `browserSettings`: a call for the private windows; `set` with a `value` of `undefined`; `imageAnimationBehavior.set`
+  of a string that is not printable ASCII; `newTabPageOverride.get` and `homepageOverride.get` for an add-on whose
+  manifest has `chrome_url_overrides.newtab` or `chrome_settings_overrides.homepage`;
 - a native host that ends without an answer or fails;
 - `runtime.getBackgroundPage` while no background is open;
 - `runtime.sendMessage` with arguments other than `(message)` and `(extensionId, message)`; an empty object in the
@@ -1194,13 +1217,20 @@ And these the stub answers in a simpler way than the browser, without an error. 
   containers, the settings, the permissions, the downloads, the other extensions — is as it was: none of that is
   measured;
 - a profile has not the four containers a new profile of Firefox has for the user;
+- the names of the cookie stores are measured for Firefox and for IceCat. A `browser` of `launch` with any other `name`
+  or `vendor` names them as Firefox, which is not measured. Everything else in a profile of IceCat is as in Firefox, the
+  number of its first container and the store a download tells included;
 - `downloads`: `mime` of an item is always `null`; the bytes of a download are the size of its file, where those of
   a large one can stay below the total in the browser (`BEHAVIOR-DOWNLOADS.md` §2);
 - `bookmarks.search` goes by the exact `title` and `url`, leaves the folders under the root out of a search by
   title, and gives the results in the order of the tree, which is not the browser's promise. `dateGroupModified` of a
   folder stays the moment the folder was made;
-- `browserSettings`: no setting is held by another extension or locked by the browser. Whether `onChange` comes
-  before the answer of `set` and `clear` or after it is not in the sources: here it comes after;
+- `browserSettings`: no setting is held by another extension or locked by the browser, and no other extension replaces
+  the page of a new tab: `newTabPageOverride` always tells `about:newtab`. A setting changes what the browser does only
+  where a model reads it, `newTabPosition` and `verticalTabs`. While the add-on is disabled the values it set stay,
+  where Firefox has its own ones until the add-on is enabled again (`ExtensionPreferencesManager.sys.mjs`, `disableAll`,
+  `enableAll`). Whether `onChange` comes before the answer of `set` and `clear` or after it is not in the sources: here
+  it comes after;
 - of what `management` tells of an extension only `id`, `type`, `enabled`, `installType` and `hostPermissions` are
   measured: the rest is what the test wrote.
 
@@ -1222,7 +1252,8 @@ And these the stub answers in a simpler way than the browser, without an error. 
 - A module that declares at its top level a name the stub declares for it (`CONTEXT_NAMES`) does not load:
   `context.import` rejects and says which name.
 - A profile starts without containers, where a new profile of Firefox has four for the user, named in the language of
-  the browser. A test names the containers it needs in `launch`.
+  the browser; one of IceCat came with four too (`BEHAVIOR-CREATE-TABS.md` §73). A test names the containers it needs in
+  `launch`.
 - The downloads folder is a made-up one, `C:\Users\user\Downloads` on Windows: only the path from it on means
   something.
 - `URL.createObjectURL` is the one of Node: the address of a `Blob` is known to every context of every profile of

@@ -85,6 +85,8 @@ profile.host(name, handler)  the native application of a name: handler(message) 
 profile.downloadedFiles      the files the downloads saved: the path from the downloads folder, with "/" → its Blob
 profile.tab(name)            the id of a tab launch named in its windows
 profile.tabGroup(name)       the id of a native group launch named in the `group` of its tabs
+profile.cookieStore(name)    the cookieStoreId of a container of launch by its name; without a name the one of the default
+                             store. The names of the stores follow the `browser` of launch
 profile.snapshot()           a copy of the state of the profile, to compare two moments: the windows with their tabs and
                              their native groups, the storages, the containers, the bookmarks, the downloads, the values of
                              the button and of the sidebar
@@ -179,6 +181,16 @@ const BROWSER_INFO = Object.freeze({
     version: '160.0',
     buildID: '20261101000000',
 });
+
+// how a browser names its cookie stores, by the name and the vendor of its runtime.getBrowserInfo(): the default store, and
+// what stands before the number of a container (docs/BEHAVIOR-CREATE-TABS.md §73)
+const STORE_NAMES = Object.freeze({
+    'Firefox Mozilla': Object.freeze({defaultStore: 'firefox-default', containerPrefix: 'firefox-container-'}),
+    'IceCat GNU': Object.freeze({defaultStore: 'icecat-default', containerPrefix: 'icecat-container-'}),
+});
+
+// a browser without names of its own there is named as Firefox (README)
+const storeNamesOf = ({name, vendor}) => STORE_NAMES[`${name} ${vendor}`] ?? STORE_NAMES['Firefox Mozilla'];
 
 const isBoolean = value => typeof value === 'boolean';
 const isFunction = value => typeof value === 'function';
@@ -1226,6 +1238,7 @@ const TOOL_RULES = {
         restart: [],
         tab: [required('name', FORMS.string)],
         tabGroup: [required('name', FORMS.string)],
+        cookieStore: [optional('name', FORMS.string)],
         snapshot: [],
         network: [required('url', FORMS.address), required('handler', FORMS.function)],
         host: [required('name', FORMS.applicationName), required('handler', FORMS.function)],
@@ -1600,7 +1613,7 @@ function startAddonRun(addon) {
 }
 
 // whether a page lives in a tab of a container
-const isInContainer = tab => Boolean(tab) && tab.cookieStoreId !== DEFAULT_COOKIE_STORE;
+const isInContainer = tab => Boolean(tab) && tab.cookieStoreId !== tab.window.profile.storeNames.defaultStore;
 
 // where the localStorage and the BroadcastChannel of a page live. A page of the add-on: those of the add-on. A content
 // script: those of the page it runs in, not of the add-on (the HTML standard: they are of the origin). A page of the add-on
@@ -2998,9 +3011,40 @@ const storageUndefinedDefaults = {
     sync: key => [[key, null]],
 };
 
+// the keys of a whole area in the order of the answer: storage.local by the code units of the names, whatever was
+// written and removed (docs/BEHAVIOR-STORAGE.md §12, §15), the other two in the order the area keeps (§12, §16)
+const storageKeysInOrder = {
+    local: items => [...items.keys()].sort(),
+    session: items => [...items.keys()],
+    sync: items => [...items.keys()],
+};
+
+// a key leaves storage.sync: the last key of the area takes its place (docs/BEHAVIOR-STORAGE.md §16)
+function deleteSyncItem(items, key) {
+    if (!items.has(key)) {
+        throw new Error(`storage.sync has no key ${key} to delete`);
+    }
+
+    const entries = [...items];
+    const index = entries.findIndex(([name]) => name === key);
+    const last = entries.pop();
+
+    if (index < entries.length) {
+        entries[index] = last;
+    }
+
+    items.clear();
+
+    for (const [name, value] of entries) {
+        items.set(name, value);
+    }
+}
+
 for (const area of ['local', 'sync', 'session']) {
     const isSync = area === 'sync';
     const itemsOf = call => call.caller.addon.storage[area];
+    const keysInOrder = storageKeysInOrder[area];
+    const deleteItem = isSync ? deleteSyncItem : (items, key) => items.delete(key);
 
     defineEvent(`storage.${area}.onChanged`, {});
 
@@ -3011,7 +3055,7 @@ for (const area of ['local', 'sync', 'session']) {
             const items = itemsOf(call);
 
             if (keys === null) {
-                return Object.fromEntries(items);
+                return Object.fromEntries(keysInOrder(items).map(key => [key, items.get(key)]));
             }
 
             if (isString(keys) || Array.isArray(keys)) {
@@ -3029,7 +3073,8 @@ for (const area of ['local', 'sync', 'session']) {
     });
 
     // every write is a change, of the same value too; the first write of a key has oldValue present and undefined (§1, §2,
-    // §7), in storage.sync it has no oldValue at all (§8)
+    // §7), in storage.sync it has no oldValue at all (§8). A key written over stays where it is, in storage.sync it
+    // leaves the area first and so comes last (§16)
     defineMethod(`storage.${area}.set`, {
         run(call, values) {
             const items = itemsOf(call);
@@ -3040,7 +3085,14 @@ for (const area of ['local', 'sync', 'session']) {
             }
 
             for (const [key, newValue] of Object.entries(values)) {
-                changes[key] = isSync && !items.has(key) ? {newValue} : {oldValue: items.get(key), newValue};
+                const isHeld = items.has(key);
+
+                changes[key] = isSync && !isHeld ? {newValue} : {oldValue: items.get(key), newValue};
+
+                if (isSync && isHeld) {
+                    deleteSyncItem(items, key);
+                }
+
                 items.set(key, newValue);
             }
 
@@ -3049,7 +3101,8 @@ for (const area of ['local', 'sync', 'session']) {
     });
 
     // a removal has no newValue; a key that is not there is no change, and with no change there is no event (§1, §7), in
-    // storage.sync there is an event without a key (§8)
+    // storage.sync there is an event without a key (§8), and the last key of the area takes the place of a removed one,
+    // key by key in the order of the list (§16, §17)
     function removeItems(call, keys) {
         const items = itemsOf(call);
         const changes = {};
@@ -3057,7 +3110,7 @@ for (const area of ['local', 'sync', 'session']) {
         for (const key of keys) {
             if (items.has(key)) {
                 changes[key] = {oldValue: items.get(key)};
-                items.delete(key);
+                deleteItem(items, key);
             }
         }
 
@@ -4149,7 +4202,6 @@ const CONTAINER_COLORS = Object.freeze({
 const CONTAINER_COLOR_ALIASES = Object.freeze({turquoise: 'cyan', toolbar: 'gray'});
 // the icons of Firefox 160, like the colors
 const CONTAINER_ICONS = Object.freeze(['fingerprint', 'briefcase', 'dollar', 'cart', 'vacation', 'gift', 'food', 'fruit', 'pet', 'tree', 'chill', 'circle', 'fence']);
-const CONTAINER_STORE = 'firefox-container-';
 // a new profile of Firefox has five containers of its own, four for the user and one of the browser, with the ids 1-5: the
 // stub leaves them out, and the first container of a profile gets the id that follows
 const LAST_OWN_CONTAINER_ID = 5;
@@ -4176,9 +4228,9 @@ function toContainerColor(color, refuse) {
     return name;
 }
 
-// the containers of a profile at its start
-function createContainers(seed) {
-    const containers = {identities: [], lastId: LAST_OWN_CONTAINER_ID};
+// the containers of a profile at its start; launched - the name launch gave each and its store, for profile.cookieStore
+function createContainers(seed, {containerPrefix}) {
+    const containers = {identities: [], launched: [], lastId: LAST_OWN_CONTAINER_ID};
 
     function refuse(message) {
         throw new Error(`launch: a container of the profile: ${message}`);
@@ -4186,23 +4238,34 @@ function createContainers(seed) {
 
     for (const {name, icon, color} of seed) {
         checkContainerIcon(icon, refuse);
-        containers.identities.push({id: ++containers.lastId, name, icon, color: toContainerColor(color, refuse)});
+
+        const id = ++containers.lastId;
+        const cookieStoreId = containerPrefix + id;
+
+        containers.identities.push({id, cookieStoreId, name, icon, color: toContainerColor(color, refuse)});
+        containers.launched.push({name, cookieStoreId});
     }
 
     return containers;
 }
 
-const toContextualIdentity = ({id, name, icon, color}) => ({
+const containerIconUrl = icon => `resource://usercontext-content/${icon}.svg`;
+
+const toContextualIdentity = ({cookieStoreId, name, icon, color}) => ({
     name,
     icon,
-    iconUrl: `resource://usercontext-content/${icon}.svg`,
+    iconUrl: containerIconUrl(icon),
     color,
     colorCode: CONTAINER_COLORS[color],
-    cookieStoreId: CONTAINER_STORE + id,
+    cookieStoreId,
 });
 
+// whether the store is the one of a container the profile has
+const isContainerStore = (profile, cookieStoreId) => profile.containers.identities.some(identity => identity.cookieStoreId === cookieStoreId);
+
 function containerOf(call, cookieStoreId) {
-    const number = cookieStoreId.startsWith(CONTAINER_STORE) ? Number(cookieStoreId.slice(CONTAINER_STORE.length)) : NaN;
+    const {containerPrefix} = call.profile.storeNames;
+    const number = cookieStoreId.startsWith(containerPrefix) ? Number(cookieStoreId.slice(containerPrefix.length)) : NaN;
 
     return call.profile.containers.identities.find(identity => identity.id === number) ?? call.refuse(`Invalid contextual identity: ${cookieStoreId}`);
 }
@@ -4222,15 +4285,25 @@ defineMethod('contextualIdentities.query', {
     run: (call, details) => call.profile.containers.identities.filter(identity => !details.name || identity.name === details.name).map(toContextualIdentity),
 });
 
+// the former names of the colors are not told
+defineMethod('contextualIdentities.getSupportedColors', {
+    run: () => Object.entries(CONTAINER_COLORS).map(([color, colorCode]) => ({color, colorCode})),
+});
+
+defineMethod('contextualIdentities.getSupportedIcons', {
+    run: () => CONTAINER_ICONS.map(icon => ({icon, iconUrl: containerIconUrl(icon)})),
+});
+
 // the id is taken before the name is checked
 defineMethod('contextualIdentities.create', {
     run(call, details) {
-        const {containers} = call.profile;
+        const {containers, storeNames} = call.profile;
         const {name, icon, color} = details;
 
         checkContainerIcon(icon, call.refuse);
 
-        const identity = {id: containers.lastId + 1, name, icon, color: toContainerColor(color, call.refuse)};
+        const id = containers.lastId + 1;
+        const identity = {id, cookieStoreId: storeNames.containerPrefix + id, name, icon, color: toContainerColor(color, call.refuse)};
 
         containers.lastId++;
         checkContainerName(call, name);
@@ -4311,7 +4384,7 @@ const toDownloadItem = download => ({
     referrer: undefined,
     filename: download.filename,
     incognito: false,
-    cookieStoreId: 'firefox-default',
+    cookieStoreId: download.addon.profile.storeNames.defaultStore,
     danger: 'safe',
     mime: null,
     startTime: download.startTime,
@@ -4997,43 +5070,292 @@ for (const [name, isWithContents] of [['remove', false], ['removeTree', true]]) 
 }
 
 // ───────────────────────────────────────────────────── browserSettings ─────────────────────────────────────────────────────
-// the Firefox sources: parent/ext-browserSettings.js, ExtensionPreferencesManager.sys.mjs, ExtensionSettingsStore.sys.mjs; what
-// a new profile has: browser/app/profile/firefox.js. The add-on under test is the only extension that sets them. Whether
-// onChange comes before the answer of a set or after it is not in the sources: here it comes after
+// the Firefox sources: parent/ext-browserSettings.js, ExtensionPreferencesManager.sys.mjs, ExtensionSettingsStore.sys.mjs,
+// Preferences.sys.mjs. A setting is what the browser makes of its preferences, and a value the add-on sets is kept apart
+// from them. The add-on under test is the only extension that sets them. Whether onChange comes before the answer of a set
+// or after it is not in the sources: here it comes after
 
-// the settings the stub knows: what a new profile has, the values a profile may start with, and the value the browser ends
-// with for a value that is set. newTabPosition is two preferences, so anything but its two other values is atEnd
-const BROWSER_SETTINGS = Object.freeze({
-    newTabPosition: {
-        initial: 'relatedAfterCurrent',
-        isValue: value => ['afterCurrent', 'relatedAfterCurrent', 'atEnd'].includes(value),
-        toValue: (call, value) => ['afterCurrent', 'relatedAfterCurrent'].includes(value) ? value : 'atEnd',
-    },
-    verticalTabs: {
-        initial: false,
-        isValue: isBoolean,
-        toValue: (call, value) => isBoolean(value) ? value : call.refuse(`${value} is not a valid value for verticalTabs.`),
-    },
+// what a preference has in a new profile, by its name; one that is not the same on every system - by the system
+const PREFERENCE_DEFAULTS = Object.freeze({
+    // browser/app/profile/firefox.js
+    'browser.search.openintab': false,
+    'browser.startup.homepage': 'about:home',
+    'browser.tabs.closeTabByDblclick': false,
+    'browser.tabs.insertAfterCurrent': false,
+    'browser.tabs.insertRelatedAfterCurrent': true,
+    'browser.tabs.loadBookmarksInTabs': false,
+    'browser.urlbar.openintab': false,
+    'browser.zoom.full': true,
+    'permissions.default.desktop-notification': 0,
+    'sidebar.verticalTabs': false,
+
+    // modules/libpref/init/all.js
+    'dom.popup_allowed_events': 'change click dblclick auxclick mousedown mouseup pointerdown pointerup notificationclick reset submit touchend contextmenu',
+    'image.animation_mode': 'normal',
+
+    // modules/libpref/init/StaticPrefList.yaml
+    'browser.cache.disk.enable': true,
+    'browser.cache.memory.enable': true,
+    'browser.display.document_color_use': {win: 0, mac: 1, linux: 1},
+    'browser.display.use_document_fonts': 1,
+    'browser.zoom.siteSpecific': true,
+    'gfx.color_management.mode': 2,
+    'gfx.color_management.native_srgb': {win: false, mac: true, linux: false},
+    'gfx.webrender.compositor': true,
+    'layout.css.prefers-color-scheme.content-override': 2,
+    'ui.context_menus.after_mouseup': false,
 });
 
-// the settings of a profile: values - what the browser has now; ownValues - what it had before the add-on set a value, for
-// the settings the add-on holds
-function createBrowserSettings(seed) {
+const PERMISSION_DENIED = 2; // nsIPermissionManager.DENY_ACTION
+const COLOR_MANAGEMENT_MODES = Object.freeze(['off', 'full', 'tagged_only']); // by the value of the preference
+const DOCUMENT_COLORS = Object.freeze(['high-contrast-only', 'never', 'always']); // the same
+const COLOR_SCHEMES = Object.freeze(['dark', 'light', 'auto']); // the same
+const FORMER_COLOR_SCHEMES = Object.freeze(['system', 'browser']); // the former names of auto
+const UNEXPECTED_ERROR = 'An unexpected error occurred'; // the browser failed over the call (ExtensionCommon.sys.mjs, normalizeError)
+
+// what a setting refuses before anything else, with the text of the browser
+const checkedBy = (name, isValid) => (call, value) => {
+    if (!isValid(value)) {
+        call.refuse(`${value} is not a valid value for ${name}.`);
+    }
+};
+
+// a setting that is one preference, its value kept as it is
+const ofPreference = (preference, isValue, rules) => ({
+    preferences: [preference],
+    isValue,
+    toPreferences: value => ({[preference]: value}),
+    fromPreferences: values => values[preference],
+    ...rules,
+});
+
+// the settings, a name of a nested namespace whole:
+// preferences - the preferences it stands on; toPreferences(value) - what they become for a value that is set, undefined for
+// the one of a new profile, and nothing at all where the browser fails over the value; fromPreferences(values, os) - the
+// value it tells;
+// isValue - the values a profile may start with, none without the key;
+// check(call, value) - what `set` refuses before it looks at the scope; isScopePassedOver - such a `set` never looks at it;
+// isPassedOver(value, os) - a value the system has no use for: `set` does nothing;
+// isReadOnly - `set` and `clear` do nothing; manifestKey - the key of the manifest by which an add-on has it its own way
+const BROWSER_SETTINGS = Object.freeze({
+    // any value is taken as a true or a false one
+    allowPopupsForUserEvents: {
+        preferences: ['dom.popup_allowed_events'],
+        isValue: isBoolean,
+        toPreferences: value => ({'dom.popup_allowed_events': value ? undefined : ''}),
+        fromPreferences: values => values['dom.popup_allowed_events'] !== '',
+    },
+    cacheEnabled: {
+        preferences: ['browser.cache.disk.enable', 'browser.cache.memory.enable'],
+        isValue: isBoolean,
+        toPreferences: value => ({'browser.cache.disk.enable': value, 'browser.cache.memory.enable': value}),
+        fromPreferences: values => values['browser.cache.disk.enable'] && values['browser.cache.memory.enable'],
+    },
+    closeTabsByDoubleClick: ofPreference('browser.tabs.closeTabByDblclick', isBoolean),
+    'colorManagement.mode': {
+        preferences: ['gfx.color_management.mode'],
+        isValue: value => COLOR_MANAGEMENT_MODES.includes(value),
+        toPreferences(value) {
+            if (COLOR_MANAGEMENT_MODES.includes(value)) {
+                return {'gfx.color_management.mode': COLOR_MANAGEMENT_MODES.indexOf(value)};
+            }
+        },
+        fromPreferences: values => COLOR_MANAGEMENT_MODES[values['gfx.color_management.mode']],
+    },
+    'colorManagement.useNativeSRGB': ofPreference('gfx.color_management.native_srgb', isBoolean),
+    'colorManagement.useWebRenderCompositor': ofPreference('gfx.webrender.compositor', isBoolean),
+    // on Windows the menu always comes after mouseup, whatever the preference has
+    contextMenuShowEvent: {
+        preferences: ['ui.context_menus.after_mouseup'],
+        isValue: value => ['mouseup', 'mousedown'].includes(value),
+        toPreferences: value => ({'ui.context_menus.after_mouseup': value === 'mouseup'}),
+        fromPreferences: (values, os) => os === 'win' || values['ui.context_menus.after_mouseup'] ? 'mouseup' : 'mousedown',
+        check: checkedBy('contextMenuShowEvent', value => ['mouseup', 'mousedown'].includes(value)),
+        isScopePassedOver: true,
+        isPassedOver: (value, os) => os === 'win' && value === 'mousedown',
+    },
+    // the browser has no FTP. The setting has no preference and no onChange: a listener is taken and never called
+    // (ExtensionParent.sys.mjs, recvAddListener)
+    ftpProtocolEnabled: {
+        preferences: [],
+        fromPreferences: () => false,
+        isReadOnly: true,
+    },
+    homepageOverride: ofPreference('browser.startup.homepage', isString, {isReadOnly: true, manifestKey: 'chrome_settings_overrides.homepage'}),
+    // any string is taken
+    imageAnimationBehavior: ofPreference('image.animation_mode', value => ['normal', 'none', 'once'].includes(value), {
+        check(call, value) {
+            if (isString(value) && !/^[\x20-\x7e]*$/.test(value)) {
+                call.notModeled('a string that is not printable ASCII');
+            }
+        },
+    }),
+    // the page of a new tab, which only an add-on changes (AboutNewTab.sys.mjs; docs/BEHAVIOR-CREATE-TABS.md §77, §78)
+    newTabPageOverride: {
+        preferences: [],
+        fromPreferences: () => NEW_TAB_PAGE,
+        isReadOnly: true,
+        manifestKey: 'chrome_url_overrides.newtab',
+    },
+    // anything but its two other values is atEnd
+    newTabPosition: {
+        preferences: ['browser.tabs.insertRelatedAfterCurrent', 'browser.tabs.insertAfterCurrent'],
+        isValue: value => ['afterCurrent', 'relatedAfterCurrent', 'atEnd'].includes(value),
+        toPreferences: value => ({'browser.tabs.insertAfterCurrent': value === 'afterCurrent', 'browser.tabs.insertRelatedAfterCurrent': value === 'relatedAfterCurrent'}),
+        fromPreferences(values) {
+            if (values['browser.tabs.insertAfterCurrent']) {
+                return 'afterCurrent';
+            }
+
+            return values['browser.tabs.insertRelatedAfterCurrent'] ? 'relatedAfterCurrent' : 'atEnd';
+        },
+    },
+    openBookmarksInNewTabs: ofPreference('browser.tabs.loadBookmarksInTabs', isBoolean),
+    openSearchResultsInNewTabs: ofPreference('browser.search.openintab', isBoolean),
+    openUrlbarResultsInNewTabs: ofPreference('browser.urlbar.openintab', isBoolean),
+    overrideContentColorScheme: {
+        preferences: ['layout.css.prefers-color-scheme.content-override'],
+        isValue: value => COLOR_SCHEMES.includes(value),
+        toPreferences(value) {
+            const isFormer = FORMER_COLOR_SCHEMES.includes(value);
+
+            return {'layout.css.prefers-color-scheme.content-override': COLOR_SCHEMES.indexOf(isFormer ? 'auto' : value)};
+        },
+        fromPreferences: values => COLOR_SCHEMES[values['layout.css.prefers-color-scheme.content-override']],
+        check: checkedBy('overrideContentColorScheme', value => [...COLOR_SCHEMES, ...FORMER_COLOR_SCHEMES].includes(value)),
+        isScopePassedOver: true,
+    },
+    overrideDocumentColors: {
+        preferences: ['browser.display.document_color_use'],
+        isValue: value => DOCUMENT_COLORS.includes(value),
+        toPreferences: value => ({'browser.display.document_color_use': DOCUMENT_COLORS.indexOf(value)}),
+        fromPreferences: values => DOCUMENT_COLORS[values['browser.display.document_color_use']],
+        check: checkedBy('overrideDocumentColors', value => DOCUMENT_COLORS.includes(value)),
+        isScopePassedOver: true,
+    },
+    useDocumentFonts: {
+        preferences: ['browser.display.use_document_fonts'],
+        isValue: isBoolean,
+        toPreferences: value => ({'browser.display.use_document_fonts': Number(value)}),
+        fromPreferences: values => values['browser.display.use_document_fonts'] !== 0,
+        check: checkedBy('useDocumentFonts', isBoolean),
+        isScopePassedOver: true,
+    },
+    verticalTabs: ofPreference('sidebar.verticalTabs', isBoolean, {check: checkedBy('verticalTabs', isBoolean)}),
+    // any value is taken as a true or a false one
+    webNotificationsDisabled: {
+        preferences: ['permissions.default.desktop-notification'],
+        isValue: isBoolean,
+        toPreferences: value => ({'permissions.default.desktop-notification': value ? PERMISSION_DENIED : undefined}),
+        fromPreferences: values => values['permissions.default.desktop-notification'] === PERMISSION_DENIED,
+    },
+    zoomFullPage: ofPreference('browser.zoom.full', isBoolean, {check: checkedBy('zoomFullPage', isBoolean), isScopePassedOver: true}),
+    zoomSiteSpecific: ofPreference('browser.zoom.siteSpecific', isBoolean, {check: checkedBy('zoomSiteSpecific', isBoolean), isScopePassedOver: true}),
+});
+
+// the settings of a profile: defaults - the preferences of a new profile on its system; preferences - what they have now;
+// held - the settings the add-on holds, a name → {value: what it set, own: the preferences that were not the default ones
+// before that}. seed - the settings that differ from those of a new profile
+function createBrowserSettings(seed, os) {
+    const defaults = Object.fromEntries(Object.entries(PREFERENCE_DEFAULTS).map(([name, value]) => [name, value[os] ?? value]));
+    const settings = {os, defaults, preferences: {...defaults}, held: new Map};
+
+    for (const [name, value] of Object.entries(seed)) {
+        setPreferences(settings, name, BROWSER_SETTINGS[name].toPreferences(value));
+
+        if (browserSettingOf(settings, name) !== value) {
+            throw new Error(`launch: the setting ${name} of the browser is never ${value} on ${os}`);
+        }
+    }
+
+    return settings;
+}
+
+const browserSettingOf = ({preferences, os}, name) => BROWSER_SETTINGS[name].fromPreferences(preferences, os);
+
+function toSettingDetails(settings, name) {
+    const {isReadOnly} = BROWSER_SETTINGS[name];
+    const freeLevel = isReadOnly ? 'not_controllable' : 'controllable_by_this_extension';
+
     return {
-        values: {...Object.fromEntries(Object.entries(BROWSER_SETTINGS).map(([name, {initial}]) => [name, initial])), ...seed},
-        ownValues: new Map,
+        levelOfControl: settings.held.has(name) ? 'controlled_by_this_extension' : freeLevel,
+        value: browserSettingOf(settings, name),
     };
 }
 
-const toSettingDetails = ({values, ownValues}, name) => ({
-    levelOfControl: ownValues.has(name) ? 'controlled_by_this_extension' : 'controllable_by_this_extension',
-    value: values[name],
-});
+// the preferences of a setting become the values given, undefined is the one of a new profile. The browser compares them
+// loosely, so 1 leaves a true as it is, and fails over a value of another type than the one of the preference: what it has
+// written by then stays (ExtensionPreferencesManager.sys.mjs, setPrefs; Preferences.sys.mjs, _set; Preferences.cpp, SetUserValue)
+function setPreferences({defaults, preferences}, name, values) {
+    if (!values) {
+        throw new Refusal(UNEXPECTED_ERROR);
+    }
 
-// the add-on lost the permission: the browser has its own values again
-function giveBrowserSettingsBack({browserSettings: {values, ownValues}}) {
-    ownValues.forEach((value, name) => values[name] = value);
-    ownValues.clear();
+    for (const preference of BROWSER_SETTINGS[name].preferences) {
+        const value = values[preference];
+
+        if (value === undefined) {
+            preferences[preference] = defaults[preference];
+        } else if (preferences[preference] != value) {
+            if (typeof value !== typeof defaults[preference]) {
+                throw new Refusal(UNEXPECTED_ERROR);
+            }
+
+            preferences[preference] = value;
+        }
+    }
+}
+
+// the add-on holds the setting from now on, with a value the browser then fails over too (setSetting)
+function holdSetting(settings, name, value) {
+    const {defaults, preferences, held} = settings;
+    const {preferences: names, toPreferences} = BROWSER_SETTINGS[name];
+    const own = Object.fromEntries(names.filter(preference => preferences[preference] !== defaults[preference]).map(preference => [preference, preferences[preference]]));
+
+    held.set(name, {own: held.get(name)?.own ?? own, value});
+    setPreferences(settings, name, toPreferences(value));
+}
+
+// the add-on does not hold the setting any more, and the browser has its own preferences again; false - nothing changed:
+// the add-on did not hold it, or the preferences are not what its value makes of them, after a value the browser failed
+// over (processSetting)
+function releaseSetting(settings, name) {
+    const {preferences, held} = settings;
+    const item = held.get(name);
+
+    if (!item) {
+        return false;
+    }
+
+    held.delete(name);
+
+    const expected = BROWSER_SETTINGS[name].toPreferences(item.value);
+
+    if (!expected) {
+        throw new Refusal(UNEXPECTED_ERROR);
+    }
+
+    if (Object.entries(expected).some(([preference, value]) => value && preferences[preference] != value)) {
+        return false;
+    }
+
+    setPreferences(settings, name, item.own);
+
+    return true;
+}
+
+// the add-on lost the permission: the browser has its own values again (removeSettingsForPermissions). A setting the
+// browser fails over does not stop the others
+function giveBrowserSettingsBack({browserSettings}) {
+    for (const name of [...browserSettings.held.keys()]) {
+        try {
+            releaseSetting(browserSettings, name);
+        } catch (error) {
+            if (!(error instanceof Refusal)) {
+                throw error;
+            }
+        }
+    }
 }
 
 // the details of a call the schemas of Firefox took: what of them no fact covers
@@ -5052,14 +5374,19 @@ function checkSettingScope(call, {scope}) {
     }
 }
 
-for (const [name, {toValue}] of Object.entries(BROWSER_SETTINGS)) {
+for (const [name, {check, isScopePassedOver, isPassedOver, isReadOnly, manifestKey}] of Object.entries(BROWSER_SETTINGS)) {
     const path = `browserSettings.${name}`;
 
+    // nothing in a profile changes a read-only setting: no event of it comes
     defineEvent(`${path}.onChange`, {});
 
     defineMethod(`${path}.get`, {
         run(call, details) {
             checkSettingDetails(call, details, ['incognito']);
+
+            if (manifestKey && hasPermission(call.caller.addon, `manifest:${manifestKey}`)) {
+                call.notModeled(`an add-on with ${manifestKey} in its manifest`);
+            }
 
             return toSettingDetails(call.profile.browserSettings, name);
         },
@@ -5069,20 +5396,25 @@ for (const [name, {toValue}] of Object.entries(BROWSER_SETTINGS)) {
     defineMethod(`${path}.set`, {
         run(call, details) {
             const {browserSettings} = call.profile;
-            const {values, ownValues} = browserSettings;
+            const {value} = details;
 
             checkSettingDetails(call, details, ['value', 'scope']);
 
-            if (details.value === undefined) {
+            if (value === undefined) {
                 call.notModeled('details without a value');
             }
 
-            const value = toValue(call, details.value);
+            check?.(call, value);
 
-            checkSettingScope(call, details);
+            if (!isScopePassedOver) {
+                checkSettingScope(call, details);
+            }
 
-            ownValues.getOrInsert(name, values[name]);
-            values[name] = value;
+            if (isReadOnly || isPassedOver?.(value, browserSettings.os)) {
+                return false;
+            }
+
+            holdSetting(browserSettings, name, value);
             call.after(`${path}.onChange`, toSettingDetails(browserSettings, name));
 
             return true;
@@ -5093,20 +5425,17 @@ for (const [name, {toValue}] of Object.entries(BROWSER_SETTINGS)) {
     defineMethod(`${path}.clear`, {
         run(call, details) {
             const {browserSettings} = call.profile;
-            const {values, ownValues} = browserSettings;
 
             checkSettingDetails(call, details, ['scope']);
             checkSettingScope(call, details);
 
-            if (!ownValues.has(name)) {
-                return false;
+            const isReleased = releaseSetting(browserSettings, name);
+
+            if (isReleased) {
+                call.after(`${path}.onChange`, toSettingDetails(browserSettings, name));
             }
 
-            values[name] = ownValues.get(name);
-            ownValues.delete(name);
-            call.after(`${path}.onChange`, toSettingDetails(browserSettings, name));
-
-            return true;
+            return isReleased;
         },
     });
 }
@@ -5215,7 +5544,6 @@ defineMethod('runtime.connectNative', {
 
 const WINDOW_ID_CURRENT = valueOf('windows.WINDOW_ID_CURRENT');
 const WINDOW_ID_NONE = valueOf('windows.WINDOW_ID_NONE');
-const DEFAULT_COOKIE_STORE = 'firefox-default';
 const BLANK_PAGE = 'about:blank';
 const NEW_TAB_PAGE = 'about:newtab'; // what a tab created without a url opens (docs/BEHAVIOR-CREATE-TABS.md §16)
 const HOME_PAGE = 'about:home'; // what a window created without a url opens (§26)
@@ -5491,7 +5819,7 @@ function addWindow(profile, type) {
 }
 
 // a tab in the strip of a window, at the end when no index is named; the first tab of a window is its active one
-function addTab(profile, win, {index = win.tabs.length, url = BLANK_PAGE, title = null, favIconUrl = null, pinned = false, hidden = false, discarded = false, cookieStoreId = DEFAULT_COOKIE_STORE, group = null, opener = null, audible = false, mutedInfo = {muted: false}, lastAccessed = profile.clock.time} = {}) {
+function addTab(profile, win, {index = win.tabs.length, url = BLANK_PAGE, title = null, favIconUrl = null, pinned = false, hidden = false, discarded = false, cookieStoreId = profile.storeNames.defaultStore, group = null, opener = null, audible = false, mutedInfo = {muted: false}, lastAccessed = profile.clock.time} = {}) {
     const tab = {
         id: ++profile.lastTabId,
         window: win,
@@ -5709,17 +6037,23 @@ function loadTargetOf(profile, url, notModeled) {
 }
 
 // the container a call names for a new tab: the default one or one the profile has; a container that is not there is
-// refused (docs/BEHAVIOR-CREATE-TABS.md §17, §60)
+// refused (docs/BEHAVIOR-CREATE-TABS.md §17, §60), and so is the default one by the name another browser gives it (§73)
 function cookieStoreOf(call, cookieStoreId) {
-    if (cookieStoreId === null || cookieStoreId === DEFAULT_COOKIE_STORE) {
-        return DEFAULT_COOKIE_STORE;
+    const {defaultStore, containerPrefix} = call.profile.storeNames;
+
+    if (cookieStoreId === null || cookieStoreId === defaultStore) {
+        return defaultStore;
     }
 
-    if (!cookieStoreId.startsWith(CONTAINER_STORE)) {
+    if (Object.values(STORE_NAMES).some(names => names.defaultStore === cookieStoreId)) {
+        call.refuse(`Illegal cookieStoreId: ${cookieStoreId}`);
+    }
+
+    if (!cookieStoreId.startsWith(containerPrefix)) {
         call.notModeled('a cookieStoreId that is not the default one or the one of a container');
     }
 
-    if (!call.profile.containers.identities.some(identity => CONTAINER_STORE + identity.id === cookieStoreId)) {
+    if (!isContainerStore(call.profile, cookieStoreId)) {
         call.refuse(`No cookie store exists with ID ${cookieStoreId}`);
     }
 
@@ -6042,7 +6376,7 @@ function removeTab(profile, tab, telling, {next = null, isLingering = false} = {
 // whether a tab the user closes stays in the strip while the browser plays the animation of the close: not a pinned tab,
 // not under vertical tabs, not while three tabs of the window play theirs (the Firefox sources: Tabbrowser.sys.mjs,
 // removeTab). How long it stays is measured for an unpinned tab (docs/BEHAVIOR-REMOVE-TABS.md §4)
-const isCloseAnimated = (profile, tab) => !tab.pinned && !profile.browserSettings.values.verticalTabs && tab.window.tabs.filter(other => other.isClosing).length < 3;
+const isCloseAnimated = (profile, tab) => !tab.pinned && !browserSettingOf(profile.browserSettings, 'verticalTabs') && tab.window.tabs.filter(other => other.isClosing).length < 3;
 
 // the tabs leave as gBrowser.removeTabs takes them: window by window, the active tab of a window last. A window that loses
 // its last visible tab closes with the tabs it still has, the hidden ones too (docs/BEHAVIOR-REMOVE-TABS.md §1); a pinned
@@ -6321,7 +6655,7 @@ function moveIndexOf(tab, win, index, lastIndex) {
 
 // the tabs move one by one, as ext-tabs.js moves them, so a list lands as one block in its order, around its first tab
 // (docs/BEHAVIOR-MOVE-TABS.md §5, docs/BEHAVIOR-TABGROUPS.md §20, §21). The only tab of its window and a tab sent across
-// the edge of the pinned ones stay where they are and are not among the moved ones, which come back. A tab that moves
+// the edge of the pinned ones stay where they are and are not among the moved ones, which come back (§11 there). A tab that moves
 // takes the group of the tab that holds its new index when it starts to move, and no group when that tab has none: so
 // the end of a strip that ends with a group joins the group for a tab of the window, and not for a tab of another one
 // (docs/BEHAVIOR-TABGROUPS.md §1, §2, §4, §11, §20, §21). A window that lost its active tab tells the tab that takes the
@@ -6446,7 +6780,7 @@ function setHidden(tab, isHidden, telling) {
 // §30); and right after the opener again once the active tab went from the opener to another tab and came back (§19)
 function relatedTabIndexOf(call, win, opener) {
     const {tabs, lastRelated} = win;
-    const {newTabPosition} = call.profile.browserSettings.values;
+    const newTabPosition = browserSettingOf(call.profile.browserSettings, 'newTabPosition');
     const afterOpener = tabs.indexOf(opener) + 1;
 
     if (newTabPosition !== 'relatedAfterCurrent' || opener.hidden || opener.pinned) {
@@ -6470,20 +6804,45 @@ function relatedTabIndexOf(call, win, opener) {
     return call.notModeled('a tab created without an index for an opener that has a tab of its own, after anything but a tab created the same way for the active opener, a tab without a link created right after the opener, or the active tab going to another tab and back');
 }
 
-// the index a new tab lands at. A pinned tab: the end of the pinned ones, or its index when that is among them
-// (docs/BEHAVIOR-CREATE-TABS.md §64). Another tab: an explicit index wins over newTabPosition, clamped to the tabs that are
-// not pinned and to the end of the strip (§2, §11, §13); the hidden tabs take indexes like the others (§3). Without one:
-// afterCurrent - right after the active tab (§4, §5, §9), at the real end when only hidden tabs follow it (§15);
-// relatedAfterCurrent with an opener - by the opener; else the real end of the strip (§1, §15)
+// where a tab without an index and without an opener lands under afterCurrent and the group it is born in, {index, group}:
+// before the next thing the strip shows after the active tab, a visible tab or the header of a group, so past the hidden
+// tabs on the way, and at the real end when it shows nothing more (docs/BEHAVIOR-CREATE-TABS.md §4, §5, §9, §15). A tab
+// that is not pinned stays after the pinned ones, and a pinned one among them, at their end after an active tab that is not
+// pinned (§64). An active tab of a group gives its group, where the tab lands at the end when no visible tab of it follows
+// (docs/BEHAVIOR-TABGROUPS.md §10). What no fact has is by the Firefox sources: Tabbrowser.sys.mjs, #insertTabAtIndex;
+// tabs.mjs, dragAndDropElements
+function placeAfterActiveOf(call, win, isPinned) {
+    const {tabs, active} = win;
+    const {group} = active;
+    const isShown = tab => isVisibleTab(tab) || tab.group && membersOf(tab.group)[0] === tab;
+    const next = tabs.slice(tabs.indexOf(active) + 1).find(tab => tab.pinned === isPinned && isShown(tab));
+
+    if (isPinned && group) {
+        call.notModeled('a tab created pinned without an index under afterCurrent while the active tab is in a group: the browser puts it into that group, pinned');
+    }
+
+    if (group && next?.group !== group) {
+        return {index: tabs.indexOf(membersOf(group).at(-1)) + 1, group};
+    }
+
+    if (next) {
+        return {index: tabs.indexOf(next), group};
+    }
+
+    return {index: isPinned ? pinnedCountOf(win) : tabs.length, group};
+}
+
+// the index a new tab lands at, but for the one placeAfterActiveOf places. A pinned tab: the end of the pinned ones, or its
+// index when that is among them (docs/BEHAVIOR-CREATE-TABS.md §64). Another tab: an explicit index wins over
+// newTabPosition, clamped to the tabs that are not pinned and to the end of the strip (§2, §11, §13); the hidden tabs take
+// indexes like the others (§3). Without one: relatedAfterCurrent with an opener - by the opener; else the real end of the
+// strip (§1, §15)
 function newTabIndexOf(call, win, {index, opener, isPinned}) {
     const {tabs} = win;
-    const {newTabPosition} = call.profile.browserSettings.values;
     const pinnedCount = pinnedCountOf(win);
-    const activeIndex = tabs.indexOf(win.active);
-    const afterActive = tabs.slice(activeIndex + 1);
 
     if (isPinned) {
-        return index === null && win.active.pinned ? call.notModeled('a tab created pinned without an index while the active tab is pinned') : Math.min(index ?? pinnedCount, pinnedCount);
+        return Math.min(index ?? pinnedCount, pinnedCount);
     }
 
     if (index !== null) {
@@ -6494,24 +6853,15 @@ function newTabIndexOf(call, win, {index, opener, isPinned}) {
         return relatedTabIndexOf(call, win, opener);
     }
 
-    if (newTabPosition !== 'afterCurrent') {
-        return tabs.length;
-    }
-
-    if (afterActive[0]?.hidden) {
-        return afterActive.every(tab => tab.hidden) ? tabs.length : call.notModeled('afterCurrent with a hidden tab right after the active one and a visible one beyond it');
-    }
-
-    return activeIndex + 1 < pinnedCount ? call.notModeled('afterCurrent with the active tab among the pinned tabs') : activeIndex + 1;
+    return tabs.length;
 }
 
 // the group a new tab is born in, which tabs.onCreated tells already (docs/BEHAVIOR-TABGROUPS.md §7); toIndex - where the
 // tab lands. With an index: the group of the tab that holds the index, unless that tab is the first one of its group -
-// the new tab lands before the group then (§7, §25) - and none past the end of the strip (§10). Without an index: the
-// group of the active tab under afterCurrent (§10), else none. The opener of the tab is in no group here
+// the new tab lands before the group then (§7, §25) - and none past the end of the strip (§10). Without an index: none,
+// but for the one placeAfterActiveOf gives. The opener of the tab is in no group here
 function newTabGroupOf(call, win, toIndex, {index, opener, isPinned}) {
-    const {tabs, active, lastRelated} = win;
-    const {newTabPosition} = call.profile.browserSettings.values;
+    const {tabs, lastRelated} = win;
     const occupant = tabs[toIndex] ?? null;
 
     if (isPinned) {
@@ -6526,17 +6876,7 @@ function newTabGroupOf(call, win, toIndex, {index, opener, isPinned}) {
         return occupant?.group && membersOf(occupant.group)[0] !== occupant ? occupant.group : null;
     }
 
-    if (newTabPosition !== 'afterCurrent' || opener) {
-        return null;
-    }
-
-    const tail = tabs.slice(tabs.indexOf(active) + 1);
-
-    if (toIndex === tabs.length && tail.length && (active.group || tail.some(tab => tab.group))) {
-        call.notModeled('afterCurrent with only hidden tabs after the active one, the active tab or one of them in a group');
-    }
-
-    return active.group;
+    return null;
 }
 
 // where a new tab lands and the group it is born in: {index, group}. A tab with an opener that is in a group is born in
@@ -6547,6 +6887,11 @@ function newTabPlaceOf(call, win, place) {
     const {tabs} = win;
     const {index, opener, isPinned} = place;
     const group = isPinned ? null : opener?.group ?? null;
+    const newTabPosition = browserSettingOf(call.profile.browserSettings, 'newTabPosition');
+
+    if (index === null && !opener && newTabPosition === 'afterCurrent') {
+        return placeAfterActiveOf(call, win, isPinned);
+    }
 
     if (!group) {
         const toIndex = newTabIndexOf(call, win, place);
@@ -6558,7 +6903,7 @@ function newTabPlaceOf(call, win, place) {
         call.notModeled('a tab created with an opener that is hidden, or in a collapsed group');
     }
 
-    const asked = index === null && call.profile.browserSettings.values.newTabPosition === 'atEnd' ? tabs.length : newTabIndexOf(call, win, place);
+    const asked = index === null && newTabPosition === 'atEnd' ? tabs.length : newTabIndexOf(call, win, place);
 
     return {index: tabs[asked]?.group === group ? asked : tabs.indexOf(membersOf(group).at(-1)) + 1, group};
 }
@@ -8130,8 +8475,9 @@ const TAB_SEED_RULES = {
     // the user muted it
     muted: {default: false, isValid: isBoolean},
     audible: {default: false, isValid: isBoolean},
-    // the default store or the one of a container of the profile, "firefox-container-6"
-    cookieStoreId: {default: DEFAULT_COOKIE_STORE, isValid: isString},
+    // the store of a container of the profile, "firefox-container-6", or the default store by its name; without it the
+    // default store
+    cookieStoreId: {default: null, isValid: isString},
     // the moment of its lastAccessed, ms; without it the moment the profile starts at
     lastAccessed: {default: null, isValid: isInteger},
     // the values sessions.setTabValue of the add-on kept with it: a key → its value
@@ -8202,10 +8548,12 @@ function seedWindows(profile, seeds) {
         }
 
         for (const tabSeed of tabs) {
-            const {name, url, active, muted, lastAccessed, session: tabSession, group: groupName, ...state} = applyRules(TAB_SEED_RULES, tabSeed, 'a tab of launch');
+            const {name, url, active, muted, lastAccessed, session: tabSession, group: groupName, cookieStoreId, ...state} = applyRules(TAB_SEED_RULES, tabSeed, 'a tab of launch');
+            const {defaultStore} = profile.storeNames;
+            const store = cookieStoreId ?? defaultStore;
 
-            if (state.cookieStoreId !== DEFAULT_COOKIE_STORE && !profile.containers.identities.some(identity => CONTAINER_STORE + identity.id === state.cookieStoreId)) {
-                fail(`"${state.cookieStoreId}" is not a container of the profile`);
+            if (store !== defaultStore && !isContainerStore(profile, store)) {
+                fail(`"${store}" is not a container of the profile`);
             }
 
             if (state.pinned && win.tabs.some(tab => !tab.pinned)) {
@@ -8219,6 +8567,7 @@ function seedWindows(profile, seeds) {
             const tab = addTab(profile, win, {
                 ...state,
                 url: url.startsWith('/') ? addon.origin + url : new URL(url).href,
+                cookieStoreId: store,
                 mutedInfo: muted ? {muted: true, reason: 'user'} : {muted: false},
                 lastAccessed: lastAccessed ?? profile.clock.time,
                 group: groupName === null ? null : seedGroupOf(groupName),
@@ -8302,7 +8651,8 @@ const LAUNCH_RULES = {
     time: {default: START_TIME, isValid: isInteger},
     // the os of runtime.getPlatformInfo(), a value of runtime.PlatformOs; navigator.platform follows it
     platform: {default: 'win', isValid: os => Object.hasOwn(NAVIGATOR_PLATFORMS, os)},
-    // the fields of runtime.getBrowserInfo() that are not those of BROWSER_INFO
+    // the fields of runtime.getBrowserInfo() that are not those of BROWSER_INFO; the cookie stores are named by them,
+    // STORE_NAMES
     browser: {default: Object.freeze({}), isValid: info => isPlainObject(info) && Object.entries(info).every(([key, value]) => Object.hasOwn(BROWSER_INFO, key) && isString(value))},
     // the optional permissions of the add-on that are granted from the start
     permissions: {default: Object.freeze([]), isValid: permissions => Array.isArray(permissions) && permissions.every(isString)},
@@ -8325,8 +8675,8 @@ const LAUNCH_RULES = {
     containers: {default: Object.freeze([]), isValid: containers => Array.isArray(containers) && containers.every(container => isPlainObject(container) && ['name', 'icon', 'color'].every(key => isString(container[key])))},
     // the bookmarks of the profile: {the id of a folder under the root: [{title, url} or {title, children}]}
     bookmarks: {default: Object.freeze({}), isValid: folders => isPlainObject(folders) && Object.values(folders).every(isBookmarkList)},
-    // the settings of the browser that are not those of a new profile, the keys of BROWSER_SETTINGS
-    browserSettings: {default: Object.freeze({}), isValid: settings => isPlainObject(settings) && Object.entries(settings).every(([name, value]) => BROWSER_SETTINGS[name]?.isValue(value))},
+    // the settings of the browser that are not those of a new profile, the keys of BROWSER_SETTINGS with isValue
+    browserSettings: {default: Object.freeze({}), isValid: settings => isPlainObject(settings) && Object.entries(settings).every(([name, value]) => BROWSER_SETTINGS[name]?.isValue?.(value))},
     // the windows of the browser with their tabs, the keys of WINDOW_SEED_RULES and of TAB_SEED_RULES; without them one
     // normal window in focus with one tab on about:blank
     windows: {default: Object.freeze([{tabs: [{}]}]), isValid: windows => isListOf(windows, isPlainObject, 1)},
@@ -8358,6 +8708,8 @@ export function launch(t, options) {
 
     const {time, platform, browser, locale, extensions, containers, bookmarks, browserSettings, windows, ...addonOptions} = applyRules(LAUNCH_RULES, options ?? {}, 'the options of launch');
     const clock = createClock(time);
+    const browserInfo = Object.freeze({...BROWSER_INFO, ...browser});
+    const storeNames = storeNamesOf(browserInfo);
 
     function extensionOf(id) {
         const extension = profile.extensions.get(id);
@@ -8489,7 +8841,8 @@ export function launch(t, options) {
         clock,
         locale,
         platformInfo: Object.freeze({os: platform, arch: 'x86-64'}),
-        browserInfo: Object.freeze({...BROWSER_INFO, ...browser}),
+        browserInfo,
+        storeNames, // the names of its cookie stores: {defaultStore, containerPrefix}
         addons: [],
         addon: null,
         notModeled: [], // every NotModeledError thrown into the code of the add-on; a test that expects one takes it out
@@ -8871,9 +9224,9 @@ export function launch(t, options) {
         extensions: new Map, // the id of another extension → the extension, in the order of the installs
         lastUuidNumber: 0,
         lastInstallTime: -Infinity, // the moment of the last install of an extension
-        containers: createContainers(containers), // the containers of the browser: {identities, lastId}
+        containers: createContainers(containers, storeNames), // the containers of the browser: {identities, launched, lastId}
         bookmarks: createBookmarks(time, bookmarks), // the bookmarks of the browser: {root, nodes: an id → its node}
-        browserSettings: createBrowserSettings(browserSettings), // {values, ownValues}
+        browserSettings: createBrowserSettings(browserSettings, platform), // {os, defaults, preferences, held}
         downloads: {items: new Map, lastId: 0}, // the id of a download → the download, in the order of the ids
         downloadedFiles: new Map, // the path of a file from the downloads folder, with "/" → the Blob a download saved there
         saveAsRequests: [], // the answers the user owes to the Save As dialogs, the oldest first: isSaved => {}
@@ -8915,6 +9268,20 @@ export function launch(t, options) {
             }
 
             return group.id;
+        },
+        // the id of the store of a container launch named, without a name the one of the default store
+        cookieStore(name = null) {
+            if (name === null) {
+                return storeNames.defaultStore;
+            }
+
+            const named = profile.containers.launched.filter(container => container.name === name);
+
+            if (named.length !== 1) {
+                throw new Error(`profile.cookieStore("${name}"): launch named ${named.length ? 'several such containers' : 'no such container'}`);
+            }
+
+            return named[0].cookieStoreId;
         },
         // a copy of the state of the profile, to compare two moments: the windows with their tabs and their native
         // groups, the storages, the containers, the bookmarks, the downloads, the values of the button and of the sidebar.

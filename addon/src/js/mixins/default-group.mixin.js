@@ -1,6 +1,5 @@
 
 import * as Groups from '/js/groups.js';
-import * as Settings from '/js/settings.js';
 
 export default {
     data() {
@@ -17,7 +16,10 @@ export default {
 
         saveDefaultGroup(changes) {
             this.openEditDefaultGroup = false;
-            Settings.save({defaultGroupProps: changes});
+
+            if (Object.keys(changes).length) {
+                this.sendMessageModule('Groups.updateDefault', changes);
+            }
         },
     },
 }

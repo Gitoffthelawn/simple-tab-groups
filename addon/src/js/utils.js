@@ -199,6 +199,15 @@ export function isUrlAllowToCreate(url) {
     return allowCreateUrlRegexp.test(url);
 }
 
+const webUrlRegexp = /^(view-source:)?https?:/; // a page of the web and its source (docs/DESIGN-GROUPS.md §9)
+export function isWebUrl(url) {
+    return webUrlRegexp.test(url);
+}
+
+export function isBrowserPageUrl(url) {
+    return url?.startsWith('about:') === true && !isUrlEmpty(url);
+}
+
 export function isUrlLengthValid(url) {
     return url.length <= Constants.MAX_URL_LENGTH;
 }

@@ -6,6 +6,7 @@ import Listeners from './listeners.js\
 ';
 import * as Constants from './constants.js';
 import * as ConstantsBrowser from './constants-browser.js';
+import * as Utils from './utils.js';
 import Logger from './logger.js';
 import Notification from './notification.js';
 import Lang from './lang.js';
@@ -20,6 +21,8 @@ export const DEFAULT = {
     name: Lang('noContainerTitle'),
 };
 const TEMPORARY_SUFIX = '\u229E\u200D\u23F3'; // ⊞ + glue + ⏳
+const READ_AGAIN_DELAY = 50; // ms
+const READ_ATTEMPTS = 600; // 30 seconds of READ_AGAIN_DELAY
 
 export {on, off} from './broadcast.js?channel=containers';
 
@@ -87,6 +90,7 @@ export function removeListeners() {
 async function load() {
     return {
         containers: await loadContainers(),
+        ...await loadSupported(),
         TEMPORARY: {
             color: 'gray',
             colorCode: false,
@@ -101,16 +105,45 @@ async function load() {
 async function loadContainers() {
     using log = logger.start(loadContainers);
 
-    let result = {};
+    for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt++) {
+        try {
+            const containersArray = await browser.contextualIdentities.query({});
 
-    try {
-        const containersArray = await browser.contextualIdentities.query({});
-        result = Object.fromEntries(containersArray.map(container => [container.cookieStoreId, container]));
-    } catch (e) {
-        log.error("can't load containers", e);
+            return Object.fromEntries(containersArray.map(container => [container.cookieStoreId, container]));
+        } catch (e) {
+            if (attempt < READ_ATTEMPTS) {
+                log.warn('retrying', e);
+
+                await Utils.wait(READ_AGAIN_DELAY);
+            } else {
+                throw log.error(e);
+            }
+        }
     }
+}
 
-    return result;
+async function loadSupported() {
+    using log = logger.start(loadSupported);
+
+    for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt++) {
+        try {
+            const colors = await browser.contextualIdentities.getSupportedColors();
+            const icons = await browser.contextualIdentities.getSupportedIcons();
+
+            return {
+                supportedColors: colors.map(({color}) => color),
+                supportedIcons: icons.map(({icon}) => icon),
+            };
+        } catch (e) {
+            if (attempt < READ_ATTEMPTS) {
+                log.warn('retrying', e);
+
+                await Utils.wait(READ_AGAIN_DELAY);
+            } else {
+                throw log.error(e);
+            }
+        }
+    }
 }
 
 // a temporary container gives no event
@@ -227,12 +260,81 @@ async function remove(cookieStoreIds) {
     }
 }
 
+// equal for the containers a backup and the cloud take for one
+export function getLookKey({name, color, icon}) {
+    return JSON.stringify([name, color, icon]);
+}
+
+// the looks the browser can give instead, the nearest first: the part it has not is replaced first
+function getSupportedLooks({name, color, icon}) {
+    const {supportedColors, supportedIcons} = shared;
+
+    function ownFirst(own, supported) {
+        if (supported.includes(own)) {
+            return [own, ...supported.filter(value => value !== own)];
+        }
+
+        return supported;
+    }
+
+    const colors = ownFirst(color, supportedColors);
+    const icons = ownFirst(icon, supportedIcons);
+
+    if (supportedColors.includes(color)) {
+        return colors.flatMap(color => icons.map(icon => ({name, color, icon})));
+    }
+
+    return icons.flatMap(icon => colors.map(color => ({name, color, icon})));
+}
+
+// the look a container of a backup or of the cloud gets in this browser. containersData - all the containers of that
+// data: two of them never get one look (docs/DESIGN-GROUPS.md §10)
+export function toSupportedLook(containerData, containersData) {
+    if (!containersData.includes(containerData)) {
+        throw new Error('containerData is not one of containersData');
+    }
+
+    const {supportedColors, supportedIcons} = shared;
+    const browserLookKeySet = new Set(Object.values(query()).map(getLookKey));
+
+    // equal containers are one; sorted: the order of the data does not matter
+    const containerDataByLookKey = new Map(containersData.map(data => [getLookKey(data), data]));
+    const lookKeys = Array.from(containerDataByLookKey.keys()).sort();
+    const supportedLookByLookKey = new Map;
+
+    // 1. as it is: the browser has the color and the icon, or has such a container
+    for (const lookKey of lookKeys) {
+        const {name, color, icon} = containerDataByLookKey.get(lookKey);
+        const isSupported = supportedColors.includes(color) && supportedIcons.includes(icon);
+
+        if (isSupported || browserLookKeySet.has(lookKey)) {
+            supportedLookByLookKey.set(lookKey, {name, color, icon});
+        }
+    }
+
+    // 2. else the first look no other container of the data got
+    const usedLookKeySet = new Set(supportedLookByLookKey.keys());
+
+    for (const lookKey of lookKeys) {
+        if (!supportedLookByLookKey.has(lookKey)) {
+            const supportedLooks = getSupportedLooks(containerDataByLookKey.get(lookKey));
+            const supportedLook = supportedLooks.find(look => !usedLookKeySet.has(getLookKey(look)));
+
+            supportedLookByLookKey.set(lookKey, supportedLook);
+            usedLookKeySet.add(getLookKey(supportedLook));
+        }
+    }
+
+    return supportedLookByLookKey.get(getLookKey(containerData));
+}
+
 export async function findExistOrCreateSimilar(cookieStoreId, containerData = null, storageMap = new Map) {
     if (isDefault(cookieStoreId)) {
         return DEFAULT.cookieStoreId;
     }
 
-    if (containers[cookieStoreId]) {
+    // under the id of a described container this profile may have another one (docs/DESIGN-GROUPS.md §7)
+    if (!containerData && containers[cookieStoreId]) {
         return cookieStoreId;
     }
 
@@ -312,16 +414,16 @@ export function query(params = {}) {
 export async function removeTemporaryUnusedBy(tabs) {
     using log = logger.start(removeTemporaryUnusedBy);
 
-    const tabContainers = new Set(tabs.map(tab => tab.cookieStoreId));
+    const tabCookieStoreIds = new Set(tabs.map(tab => tab.cookieStoreId));
 
-    const tempContainersToRemove = Object.keys(containers)
-        .filter(cookieStoreId => isTemporary(cookieStoreId) && !tabContainers.has(cookieStoreId));
+    const tempCookieStoreIdsToRemove = Object.keys(containers)
+        .filter(cookieStoreId => isTemporary(cookieStoreId) && !tabCookieStoreIds.has(cookieStoreId));
 
-    await remove(tempContainersToRemove).catch(log.catch("can't remove"));
+    await remove(tempCookieStoreIdsToRemove).catch(log.catch("can't remove"));
 
     sendSynced();
 
-    log.log('removed count:', tempContainersToRemove.length);
+    log.log('removed count:', tempCookieStoreIdsToRemove.length);
 }
 
 // by the old title, the memory may hold the new one already (docs/DESIGN-SETTINGS.md §6)

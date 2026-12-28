@@ -69,11 +69,13 @@ self.CacheTabs = Cache.tabs;
 self.CacheLastTabsState = Cache.lastTabsState;
 self.CacheWindows = Cache.windows;
 
-const moveTabsBatch = new BatchProcessor(async (tabIds, groupId) => {
-    tabIds = Array.from(tabIds);
+// fresh at the request: by the move the mark may be gone (docs/DESIGN-GROUPS.md §9)
+const moveTabsBatch = new BatchProcessor(async (isFreshByTabId, groupId) => {
+    const tabIds = Array.from(isFreshByTabId.keys());
+    const freshTabIds = new Set(tabIds.filter(tabId => isFreshByTabId.get(tabId)));
     using log = logger.start('moveTabsBatch', {tabIds, groupId});
-    await Tabs.move(tabIds, groupId, {auto: true}).catch(log.catch('Tabs.move'));
-});
+    await Tabs.move(tabIds, groupId, {auto: true, freshTabIds}).catch(log.catch('Tabs.move'));
+}, {useMap: true});
 
 const reopenTabsBatch = new BatchProcessor(async (paramsByTabId, groupId) => {
     const tabIds = Array.from(paramsByTabId.keys());
@@ -151,6 +153,9 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
 
     await Tabs.waitOnCreated(tabId);
 
+    // after waitOnCreated: before it the mark is not final (docs/DESIGN-GROUPS.md §9)
+    const isFreshTab = Tabs.isFresh(tabId);
+
     let tab = await getRequestedTab(tabId, requestedUrl);
 
     if (!tab) {
@@ -175,7 +180,7 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
     const destGroup = Groups.getCatchedForTab(notArchivedGroups, tabGroup, tab);
 
     if (destGroup) {
-        if (!canRecreateTab && Tabs.getNewTabContainer(tab, destGroup) !== tab.cookieStoreId) {
+        if (!canRecreateTab && Tabs.getCookieStoreIdForReopen(tab, destGroup, isFreshTab) !== tab.cookieStoreId) {
             log.log('skip move: only GET request can be reopened in another container', {method, destGroupId: destGroup.id});
             return {};
         }
@@ -192,14 +197,14 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
             Cache.removeTabThumbnail(tab.id);
         }
 
-        moveTabsBatch.add(tab.id, destGroup.id);
+        moveTabsBatch.add([tab.id, isFreshTab], destGroup.id);
         log.log('move tab from groupId:', tabGroup.id, 'to groupId:', destGroup.id);
         return {};
     }
 
-    const newTabContainer = Tabs.getNewTabContainer(tab, tabGroup);
+    const requiredCookieStoreId = Tabs.getCookieStoreIdForReopen(tab, tabGroup, isFreshTab);
 
-    if (tab.cookieStoreId === newTabContainer) {
+    if (tab.cookieStoreId === requiredCookieStoreId) {
         log.log('cookieStoreId is equal');
         return {};
     }
@@ -220,7 +225,7 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
         const params = {
             url: tab.url,
             anotherCookieStoreId: tab.cookieStoreId,
-            destCookieStoreId: newTabContainer,
+            destCookieStoreId: requiredCookieStoreId,
             conflictedExtId: originExt.id,
             groupId: tabGroup.id,
         };
@@ -239,15 +244,14 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
             storage.ignoreExtensionsForReopenTabInContainer = ++showNotif;
 
             const str = Lang('__MSG_helpPageOpenInContainerMainTitle__\n\n__MSG_clickHereForInfo__', {
-                helpPageOpenInContainerMainTitle: Containers.get(newTabContainer).name,
+                helpPageOpenInContainerMainTitle: Containers.get(requiredCookieStoreId).name,
             }, {html: false});
 
             Notification(str, {
-                module: ['tabs', 'create', {
+                module: ['tabs', 'create', Tabs.assignGroupKeysForNew({
                     active: true,
                     url: getNewAddonTabUrl(true),
-                    groupId: tabGroup.id,
-                }, {skipTrackingCreated: false}],
+                }, tabGroup), {skipTrackingCreated: false}],
             });
         }
 
@@ -269,11 +273,10 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
 
     rememberFor(canceledRequests, requestId, 2000);
 
-    const newTabParams = {
+    const tabToRecreate = Tabs.assignGroupKeysForExisting({
         ...tab,
-        cookieStoreId: newTabContainer,
-        ...Groups.getNewTabParams(tabGroup),
-    };
+        cookieStoreId: requiredCookieStoreId,
+    }, tabGroup);
 
     const mayAskUser = !tab.hidden && originExt && !ignoreExtForReopenContainer.has(originExt.id);
     const reopenKey = mayAskUser ? `${originExt.id} ${requestedUrl}` : null;
@@ -285,11 +288,11 @@ const onBeforeTabRequest = logger.catchFunc(async function onBeforeTabRequest({
 
     if (alreadyReopened) {
         log.log('extension reopened the tab in its container again, ask the user', originExt.id);
-        newTabParams.active = true;
-        newTabParams.url = getNewAddonTabUrl();
+        tabToRecreate.active = true;
+        tabToRecreate.url = getNewAddonTabUrl();
     }
 
-    reopenTabsBatch.add([tab.id, newTabParams], tabGroup.id);
+    reopenTabsBatch.add([tab.id, tabToRecreate], tabGroup.id);
 
     log.log('reopen tab');
     return {cancel: true};
@@ -1264,6 +1267,27 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
 
     AddonData.useBrowserDefaultContainer(data);
 
+    if (data.temporaryContainerTitle) {
+        await Containers.updateTemporaryContainerTitle(data.temporaryContainerTitle, Containers.TEMPORARY.name);
+    }
+
+    const containersStorageMap = new Map;
+
+    if (data.containers) {
+        const neededIds = AddonData.getContainerIds(data);
+        const containersData = Object.values(data.containers);
+
+        for (const [cookieStoreId, value] of Object.entries(data.containers)) {
+            if (!neededIds.has(cookieStoreId)) {
+                continue;
+            }
+
+            await Containers.findExistOrCreateSimilar(cookieStoreId, Containers.toSupportedLook(value, containersData), containersStorageMap);
+        }
+
+        AddonData.replaceContainerIds(data, id => containersStorageMap.get(id) ?? id);
+    }
+
     // what the restore writes (docs/DESIGN-DATA.md §6): the groups and the settings the backup has, and no other key
     // of it; with the clearing they go over the data of a new install
     const result = clearAddonDataBeforeRestore ? createFreshData() : {};
@@ -1282,10 +1306,6 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         };
     }
 
-    if (data.temporaryContainerTitle) {
-        await Containers.updateTemporaryContainerTitle(data.temporaryContainerTitle, Containers.TEMPORARY.name);
-    }
-
     // the thumbnails option the restore writes applies to the restore itself, ahead of the storage write
     if (Object.hasOwn(result, 'showTabsWithThumbnailsInManageGroups')) {
         Cache.setUseThumbnails(result.showTabsWithThumbnailsInManageGroups);
@@ -1297,16 +1317,19 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         : (await Groups.load(null, true, {includeFavIconUrl: true, includeThumbnail: true})).groups;
 
     const existGroupIds = new Set(currentGroups.map(({id}) => id));
-    const subGroupIdsByGroupId = SubGroups.collectSubGroupIds(currentGroups);
     const restoreGroupIds = new Set(data.groups.map(({id}) => id));
+    const subGroupIdsByGroupId = SubGroups.collectSubGroupIds(currentGroups);
 
-    for (const groupToRestore of data.groups) {
-        if (
-            groupToRestore.moveToGroupIfNoneCatchTabRules &&
-            !existGroupIds.has(groupToRestore.moveToGroupIfNoneCatchTabRules) &&
-            !restoreGroupIds.has(groupToRestore.moveToGroupIfNoneCatchTabRules)
-        ) {
-            groupToRestore.moveToGroupIfNoneCatchTabRules = null;
+    // a group the backup names and neither the add-on has nor the restore brings
+    {
+        const groupIdsAfterRestore = existGroupIds.union(restoreGroupIds);
+
+        for (const groupToRestore of data.groups) {
+            Groups.replaceGoneGroups(groupToRestore, groupIdsAfterRestore);
+        }
+
+        if (Object.hasOwn(result, 'defaultGroupProps')) {
+            Groups.replaceGoneGroupsInDefaultGroup(result.defaultGroupProps, groupIdsAfterRestore);
         }
     }
 
@@ -1357,33 +1380,6 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
         });
     }
 
-    const containersStorageMap = new Map;
-
-    if (data.containers) {
-        const restored = {
-            groups: restoredGroups,
-            defaultGroupProps: result.defaultGroupProps,
-            pinnedTabs: data.pinnedTabs,
-        };
-
-        const neededIds = AddonData.getContainerIds(restored);
-
-        for (const [cookieStoreId, value] of Object.entries(data.containers)) {
-            if (!neededIds.has(cookieStoreId)) {
-                continue;
-            }
-
-            await Containers.findExistOrCreateSimilar(cookieStoreId, value, containersStorageMap);
-        }
-
-        AddonData.replaceContainerIds(restored, id => containersStorageMap.get(id) ?? id);
-    }
-
-    // the containers the backup does not describe
-    for (const group of restoredGroups) {
-        Groups.replaceGoneContainers(group);
-    }
-
     const allTabs = await Tabs.query({pinned: false}, {
         includeFavIconUrl: true,
         includeThumbnail: true,
@@ -1394,21 +1390,13 @@ async function restoreBackup(data, clearAddonDataBeforeRestore = false) {
     if (Array.isArray(data.pinnedTabs)) {
         const currentPinnedTabs = await Tabs.query({pinned: true}, {withSession: false});
 
-        const getContainerToOpenIn = tab => {
-            const cookieStoreId = Tabs.getContainerToOpenIn(tab, {});
-
-            if (Containers.isTemporary(cookieStoreId)) {
-                return Constants.TEMPORARY_CONTAINER;
-            }
-
-            return cookieStoreId;
-        };
-
         data.pinnedTabs = data.pinnedTabs.map(Tabs.tabUrlToAddon).filter(tab => {
             tab.pinned = true;
 
+            // a pinned tab has no group: it is compared by the keys of a clean one
             return !currentPinnedTabs.some(currentTab => {
-                return currentTab.url === tab.url && getContainerToOpenIn(currentTab) === getContainerToOpenIn(tab);
+                return currentTab.url === tab.url
+                    && Tabs.getCookieStoreIdForCompare(currentTab, Constants.NEW_GROUP) === Tabs.getCookieStoreIdForCompare(tab, Constants.NEW_GROUP);
             });
         });
 
@@ -1435,6 +1423,8 @@ async function clearAddon(reloadAddonOnFinish = true) {
     }
 
     removeEvents();
+
+    await Containers.updateTemporaryContainerTitle(Constants.DEFAULT_OPTIONS.temporaryContainerTitle, Containers.TEMPORARY.name);
 
     const [tabs, windows] = await Promise.all([Tabs.query(), Windows.load()]);
 

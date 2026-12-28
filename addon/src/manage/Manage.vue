@@ -443,7 +443,7 @@ export default {
                             <img :src="group.iconUrlToDisplay" />
                         </figure>
                     </div>
-                    <div class="other-icon" v-if="group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER">
+                    <div class="other-icon" v-if="group.newTabContainer !== NEW_GROUP.newTabContainer">
                         <figure :class="`image is-16x16 userContext-icon identity-icon-${containers[group.newTabContainer]?.icon} identity-color-${containers[group.newTabContainer]?.color}`"></figure>
                     </div>
                     <div class="other-icon" v-if="group.isArchive">

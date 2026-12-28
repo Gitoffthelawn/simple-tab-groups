@@ -68,5 +68,12 @@ Operations:
 - `byMinIndex` — `ensureSorted`.
 - `joinLiveGroupId` — `Tabs.group`.
 - `newTabIndex`, `auto`, `showTab`, `showOnlyActiveTab` — `Tabs.move`.
+- `freshTabIds` — `Tabs.move`: a `Set` of the ids of the moved tabs that were fresh at their
+  request, of which the move asks the question of a new tab; empty by default, every tab is an open
+  one. The request handler sets it for a fresh tab a rule of another group caught
+  (`DESIGN-GROUPS.md` §9).
 - `showNotification` — `Tabs.move`, `Tabs.prompt`, `Tabs.showGroupsPopup`: the user is told by a
   notification.
+- `temporaryIfGone` — `Tabs.getCookieStoreIdForExisting`: a container that is gone is answered by the
+  temporary one, for a tab that is created or saved; `false` by default, for an open tab, which
+  keeps the id of its removed container (`DESIGN-GROUPS.md` §9).

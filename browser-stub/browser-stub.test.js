@@ -604,9 +604,7 @@ describe('An answer and its events come in the recorded order', () => {
     });
 });
 
-// the model answers a whole area in the order its keys were first written in, in every area, and the browser has an order
-// of its own for each (docs/BEHAVIOR-STORAGE.md §12). Two things are not measured and wait with the model: the order of
-// the names that differ in case, and whether a write of one key alone moves it in storage.sync
+// the browser has an order of its own for each area (docs/BEHAVIOR-STORAGE.md §12, §15-§17)
 describe('The keys of a whole storage area come in the order of the area', () => {
     // three keys, a key a write, then the three by one write in another order: what get() of the area gives after each
     async function orderOfKeys(t, area) {
@@ -623,7 +621,7 @@ describe('The keys of a whole storage area come in the order of the area', () =>
         return [afterThreeWrites, Object.keys(await storage.get())];
     }
 
-    test('storage.local: by the names of the keys', {todo: 'the model answers in the order of the first writes'}, async t => {
+    test('storage.local: by the names of the keys', async t => {
         assert.deepEqual(await orderOfKeys(t, 'local'), [
             ['testOrderA', 'testOrderM', 'testOrderZ'],
             ['testOrderA', 'testOrderM', 'testOrderZ'],
@@ -637,11 +635,96 @@ describe('The keys of a whole storage area come in the order of the area', () =>
         ]);
     });
 
-    test('storage.sync: in the order of the last write of the keys', {todo: 'the model answers in the order of the first writes'}, async t => {
+    test('storage.sync: in the order of the writes, one write of all the keys sets its own', async t => {
         assert.deepEqual(await orderOfKeys(t, 'sync'), [
             ['testOrderM', 'testOrderZ', 'testOrderA'],
             ['testOrderZ', 'testOrderM', 'testOrderA'],
         ]);
+    });
+
+    // the steps of R50.08-R50.10: seven keys whose names differ in the last character, a key a write; the first key of
+    // the answer written alone; its fourth and its second key by one write; the first key removed; that key written
+    // again. What get() of the area gives after each, by the last characters of the names
+    async function orderAfterEachStep(t, area) {
+        const storage = launch(t).addon.background().browser.storage[area];
+        const answers = [];
+
+        async function readKeys() {
+            const keys = Object.keys(await storage.get());
+
+            answers.push(keys.map(key => key.at(-1)).join(' '));
+
+            return keys;
+        }
+
+        for (const last of ['b', 'é', '_', 'B', 'z', '1', 'a']) {
+            await storage.set({[`testOrder${last}`]: 1});
+        }
+
+        const [first] = await readKeys();
+
+        await storage.set({[first]: 2});
+
+        const [, second, , fourth] = await readKeys();
+
+        await storage.set({[fourth]: 3, [second]: 3});
+
+        const [removed] = await readKeys();
+
+        await storage.remove(removed);
+        await readKeys();
+
+        await storage.set({[removed]: 4});
+        await readKeys();
+
+        return answers;
+    }
+
+    test('R50.08, storage.local: by the code units of the names, whatever is written and removed (§15)', async t => {
+        assert.deepEqual(await orderAfterEachStep(t, 'local'), [
+            '1 B _ a b z é',
+            '1 B _ a b z é',
+            '1 B _ a b z é',
+            'B _ a b z é',
+            '1 B _ a b z é',
+        ]);
+    });
+
+    test('R50.09, storage.session: a key written over stays where it is, a removed key written again is the last one (§16)', async t => {
+        assert.deepEqual(await orderAfterEachStep(t, 'session'), [
+            'b é _ B z 1 a',
+            'b é _ B z 1 a',
+            'b é _ B z 1 a',
+            'é _ B z 1 a',
+            'é _ B z 1 a b',
+        ]);
+    });
+
+    test('R50.10, storage.sync: a key written over comes last, and the last key of the area takes the place of a key that leaves (§16)', async t => {
+        assert.deepEqual(await orderAfterEachStep(t, 'sync'), [
+            'b é _ B z 1 a',
+            'a é _ B z 1 b',
+            'a B _ b z 1 é',
+            'é B _ b z 1',
+            'é B _ b z 1 a',
+        ]);
+    });
+
+    test('R50.11, storage.sync: one removal of a list takes the keys out one by one in the order of the list (§17)', async t => {
+        const storage = launch(t).addon.background().browser.storage.sync;
+        const lastCharacters = async () => Object.keys(await storage.get()).map(key => key.at(-1)).join(' ');
+
+        for (const last of ['b', 'é', '_', 'B', 'z', '1', 'a']) {
+            await storage.set({[`testOrder${last}`]: 1});
+        }
+
+        await storage.remove(['testOrder_', 'testOrderb']); // not in the order of the area
+
+        assert.equal(await lastCharacters(), '1 é a B z');
+
+        await storage.remove(['testOrder1', 'testOrdera']); // in the order of the area
+
+        assert.equal(await lastCharacters(), 'z é B');
     });
 });
 
@@ -1322,6 +1405,7 @@ describe('A wrong use of the stub breaks at once', () => {
             ['profile.host', () => profile.host('sample_host', 'handler'), 'handler'],
             ['profile.tab', () => profile.tab(5), 'name'],
             ['profile.tabGroup', () => profile.tabGroup(5), 'name'],
+            ['profile.cookieStore', () => profile.cookieStore(5), 'name'],
             ['profile.extension', () => profile.extension(5), 'id'],
             ['profile.extension(id).sendMessage', () => extension.sendMessage(), 'message'],
             ['profile.extension(id).onMessage', () => extension.onMessage('handler'), 'handler'],
@@ -1412,6 +1496,529 @@ describe('A launch changes keys of the manifest', () => {
 
     test('A manifest option that is not an object', t => {
         assert.throws(() => launch(t, {manifest: 'manifest.json'}), /"manifest"/);
+    });
+});
+
+describe('The containers take the colors and the icons the browser tells', () => {
+    test('Each color and icon the browser tells', async t => {
+        const {contextualIdentities} = launch(t).addon.background().browser;
+        const colors = await contextualIdentities.getSupportedColors();
+        const icons = await contextualIdentities.getSupportedIcons();
+
+        // BEHAVIOR-CREATE-TABS.md §74
+        assert.deepEqual([colors[0].color, icons[0].icon], ['gray', 'fingerprint']);
+
+        for (const {color, colorCode} of colors) {
+            const created = await contextualIdentities.create({name: 'x', icon: 'chill', color});
+
+            assert.deepEqual([created.color, created.colorCode], [color, colorCode]);
+        }
+
+        for (const {icon, iconUrl} of icons) {
+            const created = await contextualIdentities.create({name: 'x', icon, color: 'blue'});
+
+            assert.deepEqual([created.icon, created.iconUrl], [icon, iconUrl]);
+        }
+    });
+
+    for (const [title, look, message] of [
+        ['the color `no-such-color`', {color: 'no-such-color'}, 'Invalid color name no-such-color for container'],
+        ['the icon `no-such-icon`', {icon: 'no-such-icon'}, 'Invalid icon no-such-icon for container'],
+    ]) {
+        test(`A color or an icon the browser does not tell: ${title}`, async t => {
+            const {contextualIdentities} = launch(t).addon.background().browser;
+
+            await assert.rejects(contextualIdentities.create({name: 'x', icon: 'chill', color: 'blue', ...look}), {message});
+            assert.deepEqual(await contextualIdentities.query({}), []);
+        });
+    }
+
+    for (const [formerName, currentName] of [['toolbar', 'gray'], ['turquoise', 'cyan']]) {
+        test(`A former name of a color: \`${formerName}\``, async t => {
+            const {contextualIdentities} = launch(t).addon.background().browser;
+            const created = await contextualIdentities.create({name: 'x', icon: 'chill', color: formerName});
+            const colors = await contextualIdentities.getSupportedColors();
+
+            assert.equal(created.color, currentName);
+            assert.equal(colors.some(({color}) => color === formerName), false);
+        });
+    }
+});
+
+describe('The cookie stores are named as the browser of the profile names them', () => {
+    // BEHAVIOR-CREATE-TABS.md §73
+    const ICECAT = {name: 'IceCat', vendor: 'GNU'};
+    const WORK = {name: 'Work', icon: 'briefcase', color: 'orange'};
+    const OWN_NAMES = [
+        ['Firefox', {}, 'firefox-default', 'firefox-container-'],
+        ['IceCat', ICECAT, 'icecat-default', 'icecat-container-'],
+        ['a browser without names of its own', {name: 'Another', vendor: 'Somebody'}, 'firefox-default', 'firefox-container-'],
+    ];
+
+    for (const [title, browserInfo, defaultStore] of OWN_NAMES) {
+        test(`A tab without a \`cookieStoreId\`: ${title}`, async t => {
+            const {browser} = launch(t, {browser: browserInfo}).addon.background();
+            const told = [];
+
+            browser.tabs.onCreated.addListener(tab => told.push(tab.cookieStoreId));
+
+            const created = await browser.tabs.create({});
+            const read = await browser.tabs.get(created.id);
+            const {tabs: [ofWindow]} = await browser.windows.create();
+            const listed = await browser.tabs.query({});
+            const stores = await browser.cookies.getAllCookieStores();
+
+            assert.deepEqual([created, read, ofWindow].map(tab => tab.cookieStoreId), Array(3).fill(defaultStore));
+            assert.deepEqual(told, Array(2).fill(defaultStore));
+            // the tab of launch is among them
+            assert.deepEqual(listed.map(tab => tab.cookieStoreId), Array(3).fill(defaultStore));
+            assert.deepEqual(stores.map(({id, tabIds}) => [id, tabIds.length]), [[defaultStore, 3]]);
+        });
+    }
+
+    for (const [title, browserInfo, , containerPrefix] of OWN_NAMES) {
+        test(`The containers of the profile: ${title}`, async t => {
+            const {browser} = launch(t, {browser: browserInfo, containers: [WORK]}).addon.background();
+            const {contextualIdentities} = browser;
+            const told = [];
+
+            for (const event of ['onCreated', 'onUpdated', 'onRemoved']) {
+                contextualIdentities[event].addListener(({contextualIdentity}) => told.push(`${event} ${contextualIdentity.cookieStoreId}`));
+            }
+
+            const [work] = await contextualIdentities.query({});
+            const {cookieStoreId} = await contextualIdentities.create({name: 'Temp', icon: 'chill', color: 'gray'});
+            const tab = await browser.tabs.create({cookieStoreId});
+            const stores = await browser.cookies.getAllCookieStores();
+
+            assert.deepEqual([work.cookieStoreId, cookieStoreId, tab.cookieStoreId], [`${containerPrefix}6`, `${containerPrefix}7`, `${containerPrefix}7`]);
+            assert.deepEqual(stores.find(store => store.id === cookieStoreId).tabIds, [tab.id]);
+
+            await contextualIdentities.update(cookieStoreId, {name: 'Temp 7'});
+            await contextualIdentities.remove(cookieStoreId);
+
+            assert.deepEqual(told, ['onCreated', 'onUpdated', 'onRemoved'].map(event => `${event} ${cookieStoreId}`));
+            await assert.rejects(browser.tabs.create({cookieStoreId}), {message: `No cookie store exists with ID ${cookieStoreId}`});
+        });
+    }
+
+    for (const [title, browserInfo, defaultStore] of OWN_NAMES) {
+        test(`The default store asked for by its name: ${title}`, async t => {
+            const {browser} = launch(t, {browser: browserInfo}).addon.background();
+            const created = await browser.tabs.create({cookieStoreId: defaultStore});
+
+            assert.equal(created.cookieStoreId, defaultStore);
+        });
+    }
+
+    for (const [title, browserInfo, cookieStoreId] of [
+        ['`icecat-default` in Firefox', {}, 'icecat-default'],
+        ['`firefox-default` in IceCat', ICECAT, 'firefox-default'],
+    ]) {
+        test(`The default store by the name another browser gives it: ${title}`, async t => {
+            const {browser} = launch(t, {browser: browserInfo}).addon.background();
+            const message = `Illegal cookieStoreId: ${cookieStoreId}`;
+
+            await assert.rejects(browser.tabs.create({cookieStoreId}), {message});
+            await assert.rejects(browser.windows.create({cookieStoreId}), {message});
+
+            const tabs = await browser.tabs.query({});
+
+            assert.equal(tabs.length, 1);
+        });
+    }
+
+    for (const [title, browserInfo, cookieStoreId] of [
+        ['`icecat-container-6` in Firefox', {}, 'icecat-container-6'],
+        ['`firefox-container-6` in IceCat', ICECAT, 'firefox-container-6'],
+    ]) {
+        test(`A container by the name another browser gives it: ${title}`, async t => {
+            const profile = launch(t, {browser: browserInfo, containers: [WORK]});
+            const {browser} = profile.addon.background();
+
+            throwsNotModeled(profile, () => browser.tabs.create({cookieStoreId}), /a cookieStoreId that is not the default one or the one of a container/);
+            // the Firefox sources: ext-contextualIdentities.js, ext-toolkit.js
+            await assert.rejects(browser.contextualIdentities.get(cookieStoreId), {message: `Invalid contextual identity: ${cookieStoreId}`});
+        });
+    }
+
+    for (const [title, browserInfo, taken, refused] of [
+        ['Firefox', {}, ['firefox-default', 'firefox-container-6'], ['icecat-default', 'icecat-container-6', 'firefox-container-7']],
+        ['IceCat', ICECAT, ['icecat-default', 'icecat-container-6'], ['firefox-default', 'firefox-container-6', 'icecat-container-7']],
+    ]) {
+        test(`The store of a tab of launch: ${title}`, async t => {
+            const launchWith = stores => launch(t, {browser: browserInfo, containers: [WORK], windows: [{tabs: stores.map(cookieStoreId => ({cookieStoreId}))}]});
+            const {browser} = launchWith(taken).addon.background();
+            const tabs = await browser.tabs.query({});
+
+            assert.deepEqual(tabs.map(tab => tab.cookieStoreId), taken);
+
+            for (const cookieStoreId of refused) {
+                assert.throws(() => launchWith([cookieStoreId]), {message: `launch: windows: "${cookieStoreId}" is not a container of the profile`});
+            }
+        });
+    }
+
+    test('A page of the add-on in a container of IceCat', async t => {
+        const profile = launch(t, {
+            browser: ICECAT,
+            containers: [WORK],
+            windows: [{tabs: [{name: 'plain', url: '/options/options.html'}, {name: 'contained', url: '/manage/manage.html', cookieStoreId: 'icecat-container-6'}]}],
+        });
+        const background = profile.addon.background();
+        const plain = profile.addon.open('/options/options.html', {tabId: profile.tab('plain')});
+        const contained = profile.addon.open('/manage/manage.html', {tabId: profile.tab('contained')});
+        const heard = [];
+
+        for (const [name, page] of Object.entries({plain, contained})) {
+            new page.BroadcastChannel('news').addEventListener('message', () => heard.push(name));
+        }
+
+        background.localStorage.token = 'x';
+        contained.localStorage.own = '1';
+        new background.BroadcastChannel('news').postMessage('hello');
+        await profile.settled();
+
+        // BEHAVIOR-CREATE-TABS.md §19
+        assert.deepEqual([plain.localStorage.token, contained.localStorage.token], ['x', undefined]);
+        assert.deepEqual(heard, ['plain']);
+        assert.equal(await plain.browser.runtime.getBackgroundPage(), background.window);
+        assert.equal(await contained.browser.runtime.getBackgroundPage(), null);
+
+        const {containerLocalStorage, containers, windows: [{tabs}]} = profile.snapshot();
+
+        assert.deepEqual(containerLocalStorage, {'icecat-container-6': {own: '1'}});
+        assert.deepEqual(containers.map(container => container.cookieStoreId), ['icecat-container-6']);
+        assert.deepEqual(tabs.map(tab => tab.cookieStoreId), ['icecat-default', 'icecat-container-6']);
+    });
+
+    test('A request and a download in IceCat', async t => {
+        const profile = launch(t, {browser: ICECAT, containers: [WORK]});
+        const {browser} = profile.addon.background();
+        const requested = [];
+
+        browser.webRequest.onBeforeRequest.addListener(({cookieStoreId}) => {
+            requested.push(cookieStoreId);
+        }, {urls: ['<all_urls>']});
+        profile.network('https://example.com/', () => new Response('text'));
+
+        await browser.tabs.create({url: 'https://example.com/a'});
+        await profile.settled();
+        await browser.tabs.create({url: 'https://example.com/b', cookieStoreId: 'icecat-container-6'});
+        await profile.settled();
+
+        const id = await browser.downloads.download({url: 'https://example.com/file.txt', filename: 'file.txt'});
+        const [download] = await browser.downloads.search({id});
+
+        assert.deepEqual(requested, ['icecat-default', 'icecat-container-6']);
+        assert.equal(download.cookieStoreId, 'icecat-default');
+    });
+
+    test('The tabs that come back in IceCat', async t => {
+        const cookieStoreId = 'icecat-container-6';
+        const profile = launch(t, {
+            browser: ICECAT,
+            containers: [WORK],
+            windows: [
+                {tabs: [{name: 'stays'}, {name: 'closed', url: 'https://example.com/closed', cookieStoreId}]},
+                {tabs: [{name: 'first', url: 'https://example.com/first'}, {name: 'second', url: 'https://example.com/second', cookieStoreId}]},
+            ],
+        });
+        const {browser} = profile.addon.background();
+        const {windowId} = await browser.tabs.get(profile.tab('first'));
+        const storesOf = tabs => tabs.map(tab => tab.cookieStoreId);
+
+        await browser.tabs.remove(profile.tab('closed'));
+
+        const {tab} = await browser.sessions.restore();
+
+        await profile.settled();
+        await browser.windows.remove(windowId);
+
+        const {window: {tabs}} = await browser.sessions.restore();
+
+        await profile.settled();
+        assert.equal(tab.cookieStoreId, cookieStoreId);
+        assert.deepEqual(storesOf(tabs), ['icecat-default', cookieStoreId]);
+
+        await profile.restart();
+
+        const afterRestart = await profile.addon.background().browser.tabs.query({});
+
+        assert.deepEqual(storesOf(afterRestart), ['icecat-default', cookieStoreId, 'icecat-default', cookieStoreId]);
+    });
+
+    for (const [title, browserInfo, defaultStore, containerPrefix] of OWN_NAMES) {
+        test(`A test asks for the name of a store: ${title}`, async t => {
+            const profile = launch(t, {browser: browserInfo, containers: [WORK, {...WORK, name: 'Home'}]});
+            const {browser} = profile.addon.background();
+            const home = profile.cookieStore('Home');
+
+            assert.deepEqual([profile.cookieStore(), profile.cookieStore('Work'), home], [defaultStore, `${containerPrefix}6`, `${containerPrefix}7`]);
+
+            await browser.contextualIdentities.update(home, {name: 'Renamed'});
+
+            assert.equal(profile.cookieStore('Home'), home);
+        });
+    }
+
+    test('A test asks for a container launch did not name, or named twice', t => {
+        const profile = launch(t, {containers: [WORK, WORK]});
+
+        assert.throws(() => profile.cookieStore('Home'), {message: 'profile.cookieStore("Home"): launch named no such container'});
+        assert.throws(() => profile.cookieStore('Work'), {message: 'profile.cookieStore("Work"): launch named several such containers'});
+    });
+});
+
+describe('The settings of the browser follow its preferences', () => {
+    const FREE = 'controllable_by_this_extension';
+    const HELD = 'controlled_by_this_extension';
+    const LOCKED = 'not_controllable';
+
+    // a setting by the name the tables of the spec give it, `colorManagement.mode` too; heard - what its onChange tells
+    function openSetting(t, name, options) {
+        const profile = launch(t, {permissions: ['browserSettings'], ...options});
+        const {browser} = profile.addon.background();
+        const setting = name.split('.').reduce((namespace, key) => namespace[key], browser.browserSettings);
+        const heard = [];
+
+        setting.onChange.addListener(details => heard.push(details));
+
+        return {profile, browser, setting, heard};
+    }
+
+    for (const [name, win, mac = win, linux = mac, levelOfControl = FREE] of [
+        ['allowPopupsForUserEvents', true],
+        ['cacheEnabled', true],
+        ['closeTabsByDoubleClick', false],
+        ['colorManagement.mode', 'tagged_only'],
+        ['colorManagement.useNativeSRGB', false, true, false],
+        ['colorManagement.useWebRenderCompositor', true],
+        ['contextMenuShowEvent', 'mouseup', 'mousedown'],
+        ['ftpProtocolEnabled', false, false, false, LOCKED],
+        ['homepageOverride', 'about:home', 'about:home', 'about:home', LOCKED],
+        ['imageAnimationBehavior', 'normal'],
+        ['newTabPageOverride', 'about:newtab', 'about:newtab', 'about:newtab', LOCKED],
+        ['newTabPosition', 'relatedAfterCurrent'],
+        ['openBookmarksInNewTabs', false],
+        ['openSearchResultsInNewTabs', false],
+        ['openUrlbarResultsInNewTabs', false],
+        ['overrideContentColorScheme', 'auto'],
+        ['overrideDocumentColors', 'high-contrast-only', 'never'],
+        ['useDocumentFonts', true],
+        ['verticalTabs', false],
+        ['webNotificationsDisabled', false],
+        ['zoomFullPage', true],
+        ['zoomSiteSpecific', true],
+    ]) {
+        test(`A setting of a new profile: \`${name}\``, async t => {
+            for (const [platform, value] of Object.entries({win, mac, linux})) {
+                assert.deepEqual(await openSetting(t, name, {platform}).setting.get({}), {levelOfControl, value}, platform);
+            }
+        });
+    }
+
+    for (const [title, name, given, told = given] of [
+        ['`allowPopupsForUserEvents`', 'allowPopupsForUserEvents', false],
+        ['`cacheEnabled`', 'cacheEnabled', false],
+        ['`closeTabsByDoubleClick`', 'closeTabsByDoubleClick', true],
+        ['`colorManagement.mode`', 'colorManagement.mode', 'full'],
+        ['`colorManagement.useNativeSRGB`', 'colorManagement.useNativeSRGB', true],
+        ['`colorManagement.useWebRenderCompositor`', 'colorManagement.useWebRenderCompositor', false],
+        ['`contextMenuShowEvent`', 'contextMenuShowEvent', 'mouseup'],
+        ['`imageAnimationBehavior`', 'imageAnimationBehavior', 'once'],
+        ['`imageAnimationBehavior`, another string', 'imageAnimationBehavior', 'twice'],
+        ['`newTabPosition`', 'newTabPosition', 'afterCurrent'],
+        ['`newTabPosition`, another value', 'newTabPosition', 'first', 'atEnd'],
+        ['`openBookmarksInNewTabs`', 'openBookmarksInNewTabs', true],
+        ['`openSearchResultsInNewTabs`', 'openSearchResultsInNewTabs', true],
+        ['`openUrlbarResultsInNewTabs`', 'openUrlbarResultsInNewTabs', true],
+        ['`overrideContentColorScheme`', 'overrideContentColorScheme', 'dark'],
+        ['`overrideContentColorScheme`, a former name', 'overrideContentColorScheme', 'system', 'auto'],
+        ['`overrideDocumentColors`', 'overrideDocumentColors', 'always'],
+        ['`useDocumentFonts`', 'useDocumentFonts', false],
+        ['`verticalTabs`', 'verticalTabs', true],
+        ['`webNotificationsDisabled`', 'webNotificationsDisabled', true],
+        ['`webNotificationsDisabled`, another value', 'webNotificationsDisabled', 'yes', true],
+        ['`zoomFullPage`', 'zoomFullPage', false],
+        ['`zoomSiteSpecific`', 'zoomSiteSpecific', false],
+    ]) {
+        test(`A value the add-on sets: ${title}`, async t => {
+            for (const platform of ['win', 'mac', 'linux']) {
+                const {profile, setting, heard} = openSetting(t, name, {platform});
+                const before = await setting.get({});
+
+                assert.equal(await setting.set({value: given}), true);
+                assert.deepEqual(await setting.get({}), {levelOfControl: HELD, value: told});
+                assert.equal(await setting.clear({}), true);
+                assert.deepEqual(await setting.get({}), before);
+                await profile.settled();
+                assert.deepEqual(heard, [{levelOfControl: HELD, value: told}, before], platform);
+            }
+        });
+    }
+
+    for (const [name, given] of [
+        ['contextMenuShowEvent', 'click'],
+        ['overrideContentColorScheme', 'blue'],
+        ['overrideDocumentColors', 'sometimes'],
+        ['useDocumentFonts', 1],
+        ['verticalTabs', 'yes'],
+        ['zoomFullPage', 'yes'],
+        ['zoomSiteSpecific', null],
+    ]) {
+        test(`A value a setting refuses: \`${name}\``, async t => {
+            const {profile, setting, heard} = openSetting(t, name);
+            const before = await setting.get({});
+
+            await assert.rejects(setting.set({value: given}), {message: `${given} is not a valid value for ${name}.`});
+            assert.deepEqual(await setting.get({}), before);
+            await profile.settled();
+            assert.deepEqual(heard, []);
+        });
+    }
+
+    for (const [name, given] of [
+        ['cacheEnabled', 'no'],
+        ['colorManagement.mode', 'half'],
+        ['imageAnimationBehavior', 5],
+    ]) {
+        test(`A value the browser fails over: \`${name}\``, async t => {
+            const {profile, setting, heard} = openSetting(t, name);
+            const {value} = await setting.get({});
+
+            await assert.rejects(setting.set({value: given}), {message: 'An unexpected error occurred'});
+            assert.deepEqual(await setting.get({}), {levelOfControl: HELD, value});
+            await profile.settled();
+            assert.deepEqual(heard, []);
+        });
+    }
+
+    for (const [name, given] of [['ftpProtocolEnabled', true], ['homepageOverride', 'https://example.com/'], ['newTabPageOverride', 'https://example.com/']]) {
+        test(`A read-only setting: \`${name}\``, async t => {
+            const {profile, setting, heard} = openSetting(t, name);
+            const before = await setting.get({});
+
+            assert.equal(await setting.set({value: given}), false);
+            assert.equal(await setting.clear({}), false);
+            assert.deepEqual(await setting.get({}), before);
+            await profile.settled();
+            assert.deepEqual(heard, []);
+        });
+    }
+
+    test('The context menu on Windows', async t => {
+        const {profile, setting, heard} = openSetting(t, 'contextMenuShowEvent', {platform: 'win'});
+
+        assert.equal(await setting.set({value: 'mousedown'}), false);
+        assert.deepEqual(await setting.get({}), {levelOfControl: FREE, value: 'mouseup'});
+        await profile.settled();
+        assert.deepEqual(heard, []);
+    });
+
+    for (const [name, given, isTaken] of [
+        ['cacheEnabled', false, false],
+        ['newTabPageOverride', 'https://example.com/', false],
+        ['verticalTabs', true, false],
+        ['contextMenuShowEvent', 'mouseup', true],
+        ['overrideContentColorScheme', 'dark', true],
+        ['overrideDocumentColors', 'always', true],
+        ['useDocumentFonts', false, true],
+        ['zoomFullPage', false, true],
+        ['zoomSiteSpecific', false, true],
+    ]) {
+        test(`A scope the browser does not have: \`${name}\``, async t => {
+            const {setting} = openSetting(t, name);
+            const scope = 'incognito_persistent';
+            const refusal = {message: `Firefox does not support the ${scope} settings scope.`};
+
+            if (isTaken) {
+                assert.equal(await setting.set({value: given, scope}), true);
+                assert.deepEqual(await setting.get({}), {levelOfControl: HELD, value: given});
+            } else {
+                await assert.rejects(setting.set({value: given, scope}), refusal);
+            }
+
+            await assert.rejects(setting.clear({scope}), refusal);
+        });
+    }
+
+    test('A setting the add-on holds when it loses the permission', async t => {
+        const {profile, browser, setting} = openSetting(t, 'webNotificationsDisabled', {browserSettings: {webNotificationsDisabled: true}});
+
+        await setting.set({value: false});
+        profile.user.revokePermission('browserSettings');
+        profile.user.grantPermission('browserSettings');
+
+        assert.deepEqual(await browser.browserSettings.webNotificationsDisabled.get({}), {levelOfControl: FREE, value: true});
+    });
+
+    test('A setting given at launch', async t => {
+        const {browserSettings} = launch(t, {
+            permissions: ['browserSettings'],
+            browserSettings: {'colorManagement.mode': 'off', homepageOverride: 'https://example.com/', cacheEnabled: false},
+        }).addon.background().browser;
+
+        assert.deepEqual(await browserSettings.colorManagement.mode.get({}), {levelOfControl: FREE, value: 'off'});
+        assert.deepEqual(await browserSettings.homepageOverride.get({}), {levelOfControl: LOCKED, value: 'https://example.com/'});
+        assert.deepEqual(await browserSettings.cacheEnabled.get({}), {levelOfControl: FREE, value: false});
+    });
+
+    for (const [title, browserSettings, message] of [
+        ['`{noSuchSetting: true}`', {noSuchSetting: true}, /Invalid value of "browserSettings"/],
+        ['`{cacheEnabled: \'yes\'}`', {cacheEnabled: 'yes'}, /Invalid value of "browserSettings"/],
+        ['`{newTabPageOverride: \'https://example.com/\'}`', {newTabPageOverride: 'https://example.com/'}, /Invalid value of "browserSettings"/],
+        ['`{contextMenuShowEvent: \'mousedown\'}`', {contextMenuShowEvent: 'mousedown'}, /contextMenuShowEvent of the browser is never mousedown on win/],
+    ]) {
+        test(`A setting launch does not take: ${title}`, t => {
+            assert.throws(() => launch(t, {platform: 'win', browserSettings}), message);
+        });
+    }
+});
+
+describe('A tab created without an index lands by what the strip shows', () => {
+    for (const [newTabPosition, after] of [
+        ['atEnd', ['q*(p)', 'r(p)', 'new(p)', 'a']],
+        ['relatedAfterCurrent', ['q*(p)', 'r(p)', 'new(p)', 'a']],
+        ['afterCurrent', ['q*(p)', 'new(p)', 'r(p)', 'a']],
+    ]) {
+        test(`A pinned tab while the active tab is pinned: \`${newTabPosition}\``, async t => {
+            const scene = buildScene(t, ['q*(p)', 'r(p)', 'a'], {browserSettings: {newTabPosition}});
+            const created = await scene.create('new', {pinned: true});
+
+            assert.deepEqual(await scene.strip(), after);
+            assert.equal(created.index, after.indexOf('new(p)'));
+        });
+    }
+
+    for (const [title, cells, grouped, after] of [
+        ['the first pinned tab', ['q*(p)', 'r(p)', 'a'], [], ['q*(p)', 'r(p)', 'new', 'a']],
+        ['the last pinned tab, a hidden tab after it', ['q*(p)', 'h(h)', 'a'], [], ['q*(p)', 'h(h)', 'new', 'a']],
+        ['a tab with a hidden tab after it', ['a*', 'h(h)', 'b'], [], ['a*', 'h(h)', 'new', 'b']],
+        ['a tab before a group whose first tab is hidden', ['a*', 'g1(h)', 'g2'], ['g1', 'g2'], ['a*', 'new', '🟥 g1(h)', '🟥 g2']],
+        ['a tab of a group, a hidden tab of the group after it', ['g1*', 'g2(h)', 'g3', 'b'], ['g1', 'g2', 'g3'], ['🟥 g1*', '🟥 g2(h)', '🟥 new', '🟥 g3', 'b']],
+        ['a tab of a group with hidden tabs alone after it', ['g1*', 'g2(h)', 'h(h)'], ['g1', 'g2'], ['🟥 g1*', '🟥 g2(h)', '🟥 new', 'h(h)']],
+    ]) {
+        test(`A tab under \`afterCurrent\`: ${title}`, async t => {
+            const scene = buildScene(t, cells, {browserSettings: {newTabPosition: 'afterCurrent'}});
+
+            if (grouped.length) {
+                await scene.group(grouped);
+            }
+
+            await scene.create('new');
+
+            assert.deepEqual(await scene.strip(), after);
+        });
+    }
+
+    test('A pinned tab while the active tab is in a native group', async t => {
+        const scene = buildScene(t, ['q(p)', 'g*', 'a'], {browserSettings: {newTabPosition: 'afterCurrent'}});
+
+        await scene.group(['g']);
+        throwsNotModeled(scene.profile, () => scene.browser.tabs.create({windowId: scene.windowId, pinned: true, active: false}), /while the active tab is in a group/);
+
+        assert.deepEqual(await scene.strip(), ['q(p)', '🟥 g*', 'a']);
     });
 });
 
@@ -3952,9 +4559,79 @@ describe('Beyond the scenarios', () => {
         profile.user.grantPermission('browserSettings');
 
         assert.deepEqual(await browser.browserSettings.verticalTabs.get({}), {levelOfControl: free, value: true});
-        throwsNotModeled(profile, () => browser.browserSettings.cacheEnabled.get({}), /"browserSettings\.cacheEnabled\.get" is not modeled\./);
+        throwsNotModeled(profile, () => browser.browserSettings.verticalTabs.get({incognito: true}), /the private windows/);
+        throwsNotModeled(profile, () => browser.browserSettings.verticalTabs.set({value: undefined}), /details without a value/);
         throwsSchemaError(() => browser.browserSettings.verticalTabs.get(), 'Incorrect argument types for types.Setting.get.');
         assert.throws(() => launch(t, {browserSettings: {newTabPosition: 'first'}}), /Invalid value of "browserSettings"/);
+    });
+
+    test('browserSettings: every setting of the schemas has its model (README, Coverage)', async t => {
+        const {browser} = launch(t, {permissions: ['browserSettings']}).addon.background();
+        const settingsOf = namespace => Object.values(namespace).filter(setting => setting?.onChange);
+        const settings = [...settingsOf(browser.browserSettings), ...settingsOf(browser.browserSettings.colorManagement)];
+
+        assert.equal(settings.length, 22);
+
+        for (const setting of settings) {
+            setting.onChange.addListener(() => {});
+            assert.deepEqual(Object.keys(await setting.get({})), ['levelOfControl', 'value']);
+        }
+    });
+
+    test('browserSettings: a value of another type is compared loosely, and what the browser wrote before it failed stays (the Firefox sources: ExtensionPreferencesManager.sys.mjs, setPrefs, processSetting)', async t => {
+        const profile = launch(t, {permissions: ['browserSettings'], browserSettings: {cacheEnabled: false}});
+        const {cacheEnabled, colorManagement} = profile.addon.background().browser.browserSettings;
+        const {mode} = colorManagement;
+        const free = 'controllable_by_this_extension';
+        const held = 'controlled_by_this_extension';
+        const unexpected = {message: 'An unexpected error occurred'};
+        const heard = [];
+
+        cacheEnabled.onChange.addListener(details => heard.push(details));
+        mode.onChange.addListener(details => heard.push(details));
+
+        // 0 equals the false that is there: nothing is written, the event comes all the same
+        assert.equal(await cacheEnabled.set({value: 0}), true);
+        await profile.settled();
+        assert.deepEqual(heard.splice(0), [{levelOfControl: held, value: false}]);
+
+        // the value the browser failed over is the one it compares with at the clear: the true of the add-on stays, and the
+        // browser's own false does not come back
+        await cacheEnabled.set({value: true});
+        await assert.rejects(cacheEnabled.set({value: 'yes'}), unexpected);
+        assert.equal(await cacheEnabled.clear({}), false);
+        assert.deepEqual(await cacheEnabled.get({}), {levelOfControl: free, value: true});
+
+        // a mode the browser does not know fails its clear as well, and the mode before it stays
+        await mode.set({value: 'full'});
+        await assert.rejects(mode.set({value: 'half'}), unexpected);
+        assert.deepEqual(await mode.get({}), {levelOfControl: held, value: 'full'});
+        await assert.rejects(mode.clear({}), unexpected);
+        assert.deepEqual(await mode.get({}), {levelOfControl: free, value: 'full'});
+        await profile.settled();
+        assert.deepEqual(heard, [{levelOfControl: held, value: true}, {levelOfControl: held, value: 'full'}]);
+    });
+
+    test('browserSettings: a mode the browser failed over does not stop the other settings from coming back with the loss of the permission (the Firefox sources: ExtensionPreferencesManager.sys.mjs, removeSettingsForPermissions)', async t => {
+        const profile = launch(t, {permissions: ['browserSettings']});
+        const {browser} = profile.addon.background();
+
+        await assert.rejects(browser.browserSettings.colorManagement.mode.set({value: 'half'}), {message: 'An unexpected error occurred'});
+        await browser.browserSettings.zoomFullPage.set({value: false});
+        profile.user.revokePermission('browserSettings');
+        profile.user.grantPermission('browserSettings');
+
+        assert.deepEqual(await browser.browserSettings.zoomFullPage.get({}), {levelOfControl: 'controllable_by_this_extension', value: true});
+        assert.deepEqual(await browser.browserSettings.colorManagement.mode.get({}), {levelOfControl: 'controllable_by_this_extension', value: 'tagged_only'});
+    });
+
+    test('browserSettings: the branches the README names as not modeled (README, Coverage)', t => {
+        const profile = launch(t, {permissions: ['browserSettings'], manifest: {chrome_url_overrides: {newtab: '/manage/manage.html'}, chrome_settings_overrides: {homepage: '/manage/manage.html'}}});
+        const {homepageOverride, imageAnimationBehavior, newTabPageOverride} = profile.addon.background().browser.browserSettings;
+
+        throwsNotModeled(profile, () => newTabPageOverride.get({}), /an add-on with chrome_url_overrides\.newtab in its manifest/);
+        throwsNotModeled(profile, () => homepageOverride.get({}), /an add-on with chrome_settings_overrides\.homepage in its manifest/);
+        throwsNotModeled(profile, () => imageAnimationBehavior.set({value: 'ё'}), /not printable ASCII/);
     });
 
     test('the native host: sendNativeMessage and connectNative with profile.host (the Firefox sources, NativeMessaging.sys.mjs)', async t => {
@@ -4632,15 +5309,13 @@ describe('Beyond the scenarios', () => {
             assert.deepEqual(await scene.strip(), ['v1*', 'v2', 'v3', 'h1(h)', 'h2(h)', 'h3(h)', 'n1', 'n2'], newTabPosition);
         }
 
-        // R5.43: afterCurrent with the active tab right before the hidden tail; a visible tab beyond a hidden one is not measured
+        // R5.43: afterCurrent with the active tab right before the hidden tail
         {
             const scene = buildScene(t, ['v1', 'v2', 'v3*', 'h1(h)', 'h2(h)', 'h3(h)'], {browserSettings: {newTabPosition: 'afterCurrent'}});
-            const unmeasured = buildScene(t, ['v1*', 'h1(h)', 'v2'], {browserSettings: {newTabPosition: 'afterCurrent'}});
 
             await scene.create('n1');
 
             assert.deepEqual(await scene.strip(), ['v1', 'v2', 'v3*', 'h1(h)', 'h2(h)', 'h3(h)', 'n1']);
-            throwsNotModeled(unmeasured.profile, () => unmeasured.browser.tabs.create({windowId: unmeasured.windowId}), /a hidden tab right after the active one/);
         }
 
         // R10.04: an index among the pinned tabs is the first slot after them, in the answer and in tabs.onCreated, no move
@@ -4827,11 +5502,16 @@ describe('Beyond the scenarios', () => {
             throwsNotModeled(scene.profile, () => scene.browser.tabs.create({windowId: scene.windowId, active: false, openerTabId: scene.id('p')}), /for an opener that has a tab of its own/);
         }
 
-        // a pinned tab without an index while the active tab is pinned is not measured
+        // by the Firefox sources (Tabbrowser.sys.mjs, #insertTabAtIndex), no fact has it: under afterCurrent a batch of pinned
+        // tabs comes out reversed when the active tab is a pinned one, with the events of any tab born pinned
         {
-            const scene = buildScene(t, ['q*(p)', 'a']);
+            const scene = buildScene(t, ['q*(p)', 'r(p)', 'a'], {browserSettings: {newTabPosition: 'afterCurrent'}});
+            const log = watch(scene);
 
-            throwsNotModeled(scene.profile, () => scene.browser.tabs.create({windowId: scene.windowId, pinned: true, active: false}), /while the active tab is pinned/);
+            await Promise.all(['pin1', 'pin2'].map(name => createLogged(scene, log, name, {pinned: true})));
+
+            assert.deepEqual(await scene.strip(), ['q*(p)', 'pin2(p)', 'pin1(p)', 'r(p)', 'a']);
+            assert.deepEqual(withoutLoads(log.take()), ['pin1', 'pin2'].flatMap(name => born(name, 'index:1 active:false pinned:true muted:false discarded:false')));
         }
     });
 
@@ -5367,7 +6047,7 @@ describe('Beyond the scenarios', () => {
         }
     });
 
-    test('tabs.move inside a window: R7.01, R15.01-R15.04, R34.05, the end of the strip (BEHAVIOR-MOVE-TABS.md §1, §2, §5, §8; BEHAVIOR-TABGROUPS.md §20, §21)', async t => {
+    test('tabs.move inside a window: R7.01, R15.01-R15.04, R34.05, R45.15, R45.17, the end of the strip (BEHAVIOR-MOVE-TABS.md §1, §2, §5, §8, §11; BEHAVIOR-TABGROUPS.md §20, §21)', async t => {
         const nameOfCell = cell => /^[^*(]+/.exec(cell)[0];
 
         // the tables and the logs of R15.01-R15.04: a list lands as one block in its order, around its first tab; the events
@@ -5450,8 +6130,8 @@ describe('Beyond the scenarios', () => {
             assert.deepEqual(await stamps(), before);
         }
 
-        // by the Firefox sources: the only tab of a window and a tab sent across the edge of the pinned ones stay where they
-        // are and are not in the answer; a pinned tab moves among the pinned ones
+        // R45.15, R45.17: the only tab of a window and a tab sent across the edge of the pinned ones stay where they are
+        // and are not in the answer; a pinned tab moves among the pinned ones
         {
             const scene = buildScene(t, ['p(p)', 'q(p)', 'a*', 'b'], {others: [['only*']]});
             const {browser} = scene;
@@ -5476,7 +6156,7 @@ describe('Beyond the scenarios', () => {
         }
     });
 
-    test('tabs.move to another window: R7.02, R12.01-R12.07, R14.07, R14.16, R32.01-R32.05, R34.06, R45.01-R45.05, R45.10 (BEHAVIOR-MOVE-TABS.md §1-§4, §7-§9; BEHAVIOR-OPENER.md §7, §9, §20, §21)', async t => {
+    test('tabs.move to another window: R7.02, R12.01-R12.07, R14.07, R14.16, R32.01-R32.05, R34.06, R45.01-R45.05, R45.10, R45.16 (BEHAVIOR-MOVE-TABS.md §1-§4, §7-§9, §11; BEHAVIOR-OPENER.md §7, §9, §20, §21)', async t => {
         const MOVE_WATCH = ['tabs.onDetached', 'tabs.onAttached', 'tabs.onMoved', 'tabs.onUpdated', 'tabs.onActivated'];
 
         // R7.02: a hidden tab arrives shown, with no event of it, and the answer says so
@@ -5769,6 +6449,23 @@ describe('Beyond the scenarios', () => {
 
                 throwsNotModeled(scene.profile, () => scene.browser.tabs.move(scene.id('s1'), {windowId: scene.windowId, index: -1}), /a window that is not in focus/);
             }
+        }
+
+        // R45.16: the only tab of a window goes first in a list, a tab of another window after it. The only tab stays and
+        // is not in the answer; the other one lands right after it, though the call named the index 0
+        {
+            const scene = buildScene(t, ['a*', 'm'], {others: [['s1*']]});
+            const [, windowB] = scene.windowIds;
+            const log = watchStrip(scene, MOVE_WATCH);
+            const moved = await log.call('tabs.move', scene.browser.tabs.move([scene.id('s1'), scene.id('m')], {windowId: windowB, index: 0}));
+
+            assert.deepEqual(log.take(), [
+                'tabs.onDetached  m  from index:1',
+                'tabs.onAttached  m  to index:1  [other window]',
+                'tabs.move  resolved',
+            ]);
+            assert.deepEqual(moved.map(tab => [scene.names.get(tab.id), tab.index]), [['m', 1]]);
+            assert.deepEqual([await scene.strip(), await scene.strip(windowB)], [['a*'], ['s1*', 'm']]);
         }
 
         // R14.16, the same way: the opener leaves alone and the tabs it leaves behind lose their links; a tab that follows it
@@ -6893,7 +7590,7 @@ describe('Beyond the scenarios', () => {
         }
 
         // what no fact has: a tab born in a collapsed group as the active one or without an index, an opener in a
-        // collapsed group, a hidden tail
+        // collapsed group
         {
             const scene = buildScene(t, ['keep1', 'gr1*', 'gr2', 'c1', 'c2', 'tail(h)'], {browserSettings: {newTabPosition: 'afterCurrent'}});
             const {browser, profile} = scene;
@@ -6908,7 +7605,7 @@ describe('Beyond the scenarios', () => {
 
             await browser.tabs.update(scene.id('c2'), {active: true});
 
-            throwsNotModeled(profile, () => create({}), /only hidden tabs after the active one/);
+            throwsNotModeled(profile, () => create({}), /created in a collapsed group without an index, or as the active tab/);
             assert.deepEqual(await scene.strip(), ['keep1', '🟩 gr1', '🟩 gr2', '🟥 c1', '🟥 c2*', 'tail(h)']);
         }
 
@@ -14508,20 +15205,17 @@ describe('Windows and tabs: the scenes of launch, reading, creating, updating', 
             assert.equal(await count(browser), 1);
         }
 
-        // without an index: an opener under atEnd and afterCurrent, a hidden and a pinned opener under relatedAfterCurrent;
-        // afterCurrent with the active tab among the pinned ones
+        // without an index: an opener under atEnd and afterCurrent, a hidden and a pinned opener under relatedAfterCurrent
         for (const [newTabPosition, cells, opener, message] of [
             ['atEnd', ['p*', 'a'], 'p', /without an index with an opener under (atEnd|afterCurrent)/],
             ['afterCurrent', ['p*', 'a'], 'p', /without an index with an opener under (atEnd|afterCurrent)/],
             ['relatedAfterCurrent', ['a*', 'h(h)'], 'h', /with a hidden opener or with a pinned one/],
             ['relatedAfterCurrent', ['q(p)', 'a*'], 'q', /with a hidden opener or with a pinned one/],
-            ['afterCurrent', ['q*(p)', 'r(p)', 'a'], null, /the active tab among the pinned tabs/],
         ]) {
             const scene = buildScene(t, cells, {browserSettings: {newTabPosition}});
             const {profile, browser} = scene;
-            const properties = opener ? {openerTabId: scene.id(opener)} : {};
 
-            throwsNotModeled(profile, () => browser.tabs.create({windowId: scene.windowId, active: false, ...properties}), message);
+            throwsNotModeled(profile, () => browser.tabs.create({windowId: scene.windowId, active: false, openerTabId: scene.id(opener)}), message);
             assert.equal(await count(browser), cells.length, `${newTabPosition} ${cells}`);
         }
     });

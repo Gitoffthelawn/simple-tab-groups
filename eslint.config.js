@@ -42,6 +42,7 @@ export default defineConfig([
             // 'no-redeclare': 'error',
             'no-undef': 'error',
             'no-unused-vars': ['warn', {ignoreUsingDeclarations: true, ignoreRestSiblings: true}],
+            // 'no-negated-condition': 'warn',
             // 'no-extra-semi': 'warn',
             // 'semi': 'warn',
         },

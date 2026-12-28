@@ -29,7 +29,7 @@ export async function load(params = {}) {
     }
 
     if (data.pinnedTabs) {
-        Groups.replaceGoneContainers({tabs: data.pinnedTabs});
+        Groups.replaceGoneContainers({...Constants.NEW_GROUP, tabs: data.pinnedTabs});
     }
 
     Groups.replaceGoneContainersInDefaultGroup(data.defaultGroupProps);

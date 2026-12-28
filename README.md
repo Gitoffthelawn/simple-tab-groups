@@ -34,6 +34,12 @@ Zip file is located in `dist-zip` folder.
 
 Run from the root of the repository: the tests in `addon/test/*.test.js` and `browser-stub/*.test.js` with the test runner of Node.js, no browser needed. `browser-stub/` is a stub of Firefox for the tests of any add-on in Node: the tests of `addon/test/` load the real modules of this add-on into it, and its own tests check the stub itself.
 
+### [`sync-simulator.html`](https://drive4ik.github.io/simple-tab-groups/sync-simulator.html)
+
+An interactive page that shows how two devices sync through the cloud: change groups, tabs, containers and settings on any device, sync, and see in the journal what changed where. It runs the real code of the add-on on `browser-stub/`, the cloud is a model of a gist: no GitHub account is needed and nothing is sent to GitHub.
+
+[Open it online](https://drive4ik.github.io/simple-tab-groups/sync-simulator.html), or serve the root of the repository with any static web server and open `sync-simulator.html` there; it does not work as a local file. Vue is loaded from a CDN, so the page needs the internet.
+
 ## Description
 
 Simple Tab Groups works across browser instances/windows too. If you select a group in another window, the selected window will jump to the foreground with the chosen group selected. You can even select the specific tab within that group in background browser windows. [GIF example](https://user-images.githubusercontent.com/7843031/33828871-806ccf6e-de76-11e7-9a0e-1ddfb97e878d.gif)

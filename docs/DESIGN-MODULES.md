@@ -61,12 +61,15 @@ Who stands on it:
   (`DESIGN-QUEUES.md` §5);
 - `operations.js` — the count of the running operations and the handlers of the idle moment
   (`DESIGN-QUEUES.md` §4);
-- `containers.js` — the containers of the browser and the temporary container. The state is
-  loaded, so it is a promise. The background has two instances of the module: the one with the
-  listeners of the browser events and the one the other modules import. Both read the same
-  containers, so what the first learns the second holds. The subscribers of `Containers.on` need no
-  shared state: they are the handlers of the channel `containers`, and both instances import that
-  channel by one address (§1, `DESIGN-MESSAGES.md` §6).
+- `containers.js` — the containers of the browser, the colors and the icons it has for them, and
+  the temporary container. The state is loaded, so it is a promise. A read the browser refuses
+  is made again for up to 30 seconds (`DESIGN-GROUPS.md` §8), so the promise gives a list that
+  was read or is rejected, never a list that was not read: the instances, and everything that
+  imports them, wait, and after a rejection do not load. The background has two
+  instances of the module: the one with the listeners of the browser events and the one the other
+  modules import. Both read the same containers, so what the first learns the second holds. The
+  subscribers of `Containers.on` need no shared state: they are the handlers of the channel
+  `containers`, and both instances import that channel by one address (§1, `DESIGN-MESSAGES.md` §6).
 
 `listeners.js` keeps what its instances share under symbols of its own: it is shared with the
 plugins and imports no module of the add-on (`DESIGN-LISTENERS.md` §4). `settings.js` does not

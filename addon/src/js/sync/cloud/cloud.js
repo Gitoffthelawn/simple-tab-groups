@@ -19,6 +19,7 @@ import * as SyncStorage from '../sync-storage.js';
 import * as NewCloudGroups from '../new-cloud-groups.js';
 import * as Storage from '/js/storage.js';
 import * as Settings from '/js/settings.js';
+import * as BrowserSettings from '/js/browser-settings.js';
 import * as AddonData from '/js/addon-data.js';
 import Migration, {getMissingDataKeys} from '/js/migration.js';
 
@@ -47,6 +48,16 @@ const MAX_RETRY_ATTEMPTS = 3;
 
 // the default container in the cloud and inside the merge, whatever the browser calls its own
 const CLOUD_DEFAULT_COOKIE_STORE_ID = 'cloud-container-default';
+
+// the new tab page has one address in the cloud (docs/DESIGN-CLOUD-UPLOAD.md §7)
+const CLOUD_NEW_TAB_URL = 'about:newtab';
+const NEW_WINDOW_TAB_URL = 'about:home';
+
+// the probe of the new tab page, once per session of the browser
+const PROBED_NEW_TAB_PAGE_URL_KEY = 'probedNewTabPageUrl';
+const NEW_TAB_PAGE_PROBE_TIMEOUT = 100;
+const NEW_TAB_PAGE_PROBE_STEP = 10;
+let probedNewTabPageUrl;
 
 let inProgress = false;
 
@@ -129,6 +140,58 @@ export function getLastSyncTime() {
     return storage.lastSync?.time;
 }
 
+// the address of the new tab page of this device, null when unknown (docs/DESIGN-CLOUD-UPLOAD.md §7)
+async function getNewTabPageUrl() {
+    if (await BrowserSettings.hasPermission()) {
+        const {value} = await browser.browserSettings.newTabPageOverride.get({});
+
+        return Tabs.urlToAddon(value);
+    }
+
+    // HACK no permission: a tab without an address is created, read and closed, once per session of the browser
+    if (probedNewTabPageUrl !== undefined) {
+        return probedNewTabPageUrl;
+    }
+
+    const stored = await browser.storage.session.get(PROBED_NEW_TAB_PAGE_URL_KEY);
+
+    if (Object.hasOwn(stored, PROBED_NEW_TAB_PAGE_URL_KEY)) {
+        probedNewTabPageUrl = stored[PROBED_NEW_TAB_PAGE_URL_KEY];
+
+        return probedNewTabPageUrl;
+    }
+
+    // index 0: without one the browser may put the tab into a native group (docs/DESIGN-CLOUD-UPLOAD.md §7)
+    const probeTab = await Tabs.create({pinned: true, active: false, index: 0});
+
+    probedNewTabPageUrl = null;
+
+    for (let waited = 0; waited < NEW_TAB_PAGE_PROBE_TIMEOUT; waited += NEW_TAB_PAGE_PROBE_STEP) {
+        const tab = await Tabs.get(probeTab, {withSession: false});
+
+        // the tab is born on about:blank (docs/BEHAVIOR-CREATE-TABS.md §12)
+        if (tab && tab.url !== 'about:blank') {
+            probedNewTabPageUrl = tab.url;
+            break;
+        }
+
+        await Utils.wait(NEW_TAB_PAGE_PROBE_STEP);
+    }
+
+    await Tabs.remove([probeTab], {ungroupNative: false, keepWindowsAlive: false});
+    await browser.storage.session.set({[PROBED_NEW_TAB_PAGE_URL_KEY]: probedNewTabPageUrl});
+
+    return probedNewTabPageUrl;
+}
+
+function getCloudUrl(url, newTabPageUrl) {
+    if (url === NEW_WINDOW_TAB_URL || url === CLOUD_NEW_TAB_URL || url === newTabPageUrl) {
+        return CLOUD_NEW_TAB_URL;
+    }
+
+    return url;
+}
+
 async function sync(trust = null, revision = null, progressFunc = null) {
     using operation = Operations.start('cloud-sync');
 
@@ -143,6 +206,8 @@ async function sync(trust = null, revision = null, progressFunc = null) {
     if (trust && trust !== TRUST_LOCAL && trust !== TRUST_CLOUD) {
         throw log.error('unknown source of trust argument');
     }
+
+    const newTabPageUrl = await getNewTabPageUrl();
 
     const syncOptionsLocation = Settings.get('syncOptionsLocation');
 
@@ -229,6 +294,7 @@ async function sync(trust = null, revision = null, progressFunc = null) {
         isFirstLocalSync: !trust && !sameGist,
         keepLocalTabsSince: trust === TRUST_CLOUD ? now : lastSyncTime,
         newCloudGroupIds: null,
+        newTabPageUrl,
         localContainers: null,
         localContainersMap: new Map,
         cloudContainersMap: new Map,
@@ -329,8 +395,9 @@ async function sync(trust = null, revision = null, progressFunc = null) {
 
             const savedTabs = group.tabs;
 
+            // in the container the cloud names, not the one of the group (docs/DESIGN-CLOUD-UPLOAD.md §7)
             for (const tab of savedTabs) {
-                if (tab.new) {
+                if (tab.missing) {
                     tab.groupId = group.id;
                 }
             }
@@ -535,19 +602,27 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
     const localOpeners = new Map(localGroups.map(group => [group.id, Tabs.getOpeners(group.tabs)]));
     const cloudOpeners = new Map(cloudGroups.map(group => [group.id, Tabs.getOpeners(group.tabs ?? [])]));
 
-    function matchTabs(tabs, otherTabs) {
-        const containerOf = tab => tab.cookieStoreId || CLOUD_DEFAULT_COOKIE_STORE_ID;
-        const free = new Set(otherTabs);
-
-        return tabs.map(tab => {
-            const match = otherTabs.find(other => {
-                return free.has(other) && other.url === tab.url && containerOf(other) === containerOf(tab);
-            });
-
-            free.delete(match);
-
-            return match;
+    // the container the group gives a tab, in the names of the merge (docs/DESIGN-CLOUD-UPLOAD.md §7)
+    function getCookieStoreIdForCloud(tab, group) {
+        return Tabs.getCookieStoreIdByUrl({
+            url: tab.url,
+            cookieStoreId: tab.cookieStoreId || CLOUD_DEFAULT_COOKIE_STORE_ID,
+            defaultCookieStoreId: CLOUD_DEFAULT_COOKIE_STORE_ID,
+            groupCookieStoreId: group.newTabContainer,
+            isTemporary: tab.cookieStoreId === Constants.TEMPORARY_CONTAINER,
+            ifDifferentContainerReOpen: group.ifDifferentContainerReOpen,
+            excludedCookieStoreIds: group.excludeContainersForReOpen,
         });
+    }
+
+    const getCloudUrlOf = tab => getCloudUrl(tab.url, syncContext.newTabPageUrl);
+
+    // one tab: the same address in the cloud and the same container of the group; such tabs pair in their order
+    function matchTabs(tabs, otherTabs, group) {
+        const getSameTabKey = tab => `${getCloudUrlOf(tab)}\n${getCookieStoreIdForCloud(tab, group)}`;
+        const freeTabsByKey = Map.groupBy(otherTabs, getSameTabKey);
+
+        return tabs.map(tab => freeTabsByKey.get(getSameTabKey(tab))?.shift());
     }
 
     function assignOpeners(groupId, localTabs, cloudTabs) {
@@ -573,7 +648,14 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
         return Tabs.withOffsets(localTabs, openers);
     }
 
-    function prepareCloudTabs(tabs, groupIsArchive) {
+    // group - the group of the record: its settings give the container of each tab
+    function prepareCloudTabs(tabs, group) {
+        tabs = tabs.map(tab => ({
+            ...tab,
+            url: getCloudUrlOf(tab),
+            cookieStoreId: getCookieStoreIdForCloud(tab, group),
+        }));
+
         // the setting of the device: whether the icons go to the cloud
         if (localData.syncTabFavIcons) {
             tabs = tabs.map(tab => ({
@@ -586,20 +668,18 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
 
         return Tabs.prepareForSave(tabs, {
             includeFavIconUrl: localData.syncTabFavIcons,
-            includeLastAccessed: groupIsArchive === true,
+            includeLastAccessed: group.isArchive === true,
         });
     }
 
-    function prepareCloudGroup(localGroup, cloudGroup = null) {
+    function prepareCloudGroup(localGroup) {
         const resultCloudGroup = structuredClone(localGroup);
 
         if (!localGroup.isArchive) {
             resultCloudGroup.subGroups = SubGroups.referencedSubGroups(localGroup);
         }
 
-        localGroup.tabs = assignOpeners(localGroup.id, localGroup.tabs, matchTabs(localGroup.tabs, cloudGroup?.tabs ?? []));
-
-        resultCloudGroup.tabs = prepareCloudTabs(localGroup.tabs, resultCloudGroup.isArchive);
+        resultCloudGroup.tabs = prepareCloudTabs(localGroup.tabs, localGroup);
 
         return resultCloudGroup;
     }
@@ -610,7 +690,8 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
         const cloudGroupById = new Map(cloudGroups.map(cloudGroup => [cloudGroup.id, cloudGroup]));
 
         for (const localGroup of localGroups) {
-            const upload = syncUpload(localGroup, cloudGroupById.get(localGroup.id));
+            const cloudGroup = cloudGroupById.get(localGroup.id);
+            const upload = syncUpload(localGroup, cloudGroup);
 
             if (upload.settled) {
                 resultLocalGroups.push(upload.localGroup);
@@ -622,8 +703,13 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                 continue;
             }
 
+            const matchedCloudTabs = matchTabs(localGroup.tabs, cloudGroup?.tabs ?? [], localGroup);
+
+            // a local tab without an opener takes the one its tab has in the cloud
+            localGroup.tabs = assignOpeners(localGroup.id, localGroup.tabs, matchedCloudTabs);
+
             resultLocalGroups.push(localGroup);
-            resultCloudGroups.push(prepareCloudGroup(localGroup, cloudGroupById.get(localGroup.id)));
+            resultCloudGroups.push(prepareCloudGroup(localGroup));
         }
 
         for (const [cloudIndex, cloudGroup] of cloudGroups.entries()) {
@@ -691,7 +777,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
 
                 if (!localGroup.isArchive) {
                     for (const localTab of localGroup.tabs) {
-                        localTab.new = true;
+                        localTab.missing = true;
                     }
                 }
 
@@ -711,7 +797,8 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             function syncTabs(createLocalTab, eachNotPreparedLocalTabFunc) {
                 const resultLocalTabs = [];
                 const resultCloudTabs = resultCloudGroup.tabs;
-                const matchedLocalTabs = matchTabs(resultCloudTabs, resultLocalGroup.tabs);
+                const matchedLocalTabs = matchTabs(resultCloudTabs, resultLocalGroup.tabs, resultCloudGroup);
+                const isLocalGroupTakenOutOfArchive = resultLocalGroup.isArchive && !resultCloudGroup.isArchive;
 
                 for (const [cloudIndex, cloudTab] of resultCloudTabs.entries()) {
                     const localTab = matchedLocalTabs[cloudIndex];
@@ -722,7 +809,16 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                     }
 
                     // the cloud wins the keys of a matched tab: the sub-group (DESIGN-SUB-GROUPS.md §8); the stamp, the
-                    // title and the icon of an archived tab (DESIGN-CLOUD-UPLOAD.md §5); the icon a live tab lacks (§7)
+                    // title and the icon of an archived tab (DESIGN-CLOUD-UPLOAD.md §5); the icon a live tab lacks (§7);
+                    // the container of a tab that is created anew (§7)
+                    if (isLocalGroupTakenOutOfArchive) {
+                        if (cloudTab.cookieStoreId) {
+                            localTab.cookieStoreId = cloudTab.cookieStoreId;
+                        } else {
+                            delete localTab.cookieStoreId;
+                        }
+                    }
+
                     if ((localTab.subGroupId ?? null) !== (cloudTab.subGroupId ?? null)) {
                         if (cloudTab.subGroupId) {
                             localTab.subGroupId = cloudTab.subGroupId;
@@ -783,7 +879,9 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                 resultLocalGroup.tabs = assignOpeners(resultLocalGroup.id, resultLocalTabs, resultCloudTabs);
                 resultCloudGroup.tabs = Tabs.withOffsets(resultCloudTabs, Tabs.getOpenersByOffset(resultLocalGroup.tabs, resultCloudTabs));
 
-                if (!Utils.isDeepEqual(cloudOffsetsBefore, resultCloudGroup.tabs.map(tab => tab.openerOffset))) {
+                const cloudOffsetsAfter = resultCloudGroup.tabs.map(tab => tab.openerOffset);
+
+                if (!Utils.isDeepEqual(cloudOffsetsBefore, cloudOffsetsAfter)) {
                     changes.cloud = true;
                 }
             }
@@ -814,11 +912,11 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                     includeFavIconUrl: true,
                     includeThumbnail: true,
                 });
-                resultCloudGroup.tabs = prepareCloudTabs(resultCloudGroup.tabs, resultCloudGroup.isArchive);
+                resultCloudGroup.tabs = prepareCloudTabs(resultCloudGroup.tabs, resultCloudGroup);
 
                 if (resultLocalGroup.isArchive) {
                     for (const tab of resultLocalGroup.tabs) {
-                        tab.new = true;
+                        tab.missing = true;
                     }
                 }
 
@@ -830,7 +928,7 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
                         if (isLocalTabKept(localTab)) {
                             resultLocalTabs.splice(localTabIndex, 0, localTab);
 
-                            const [cloudTab] = prepareCloudTabs([localTab], resultCloudGroup.isArchive);
+                            const [cloudTab] = prepareCloudTabs([localTab], resultCloudGroup);
                             resultCloudTabs.splice(localTabIndex, 0, cloudTab);
 
                             changes.cloud = true;
@@ -844,12 +942,12 @@ async function syncGroups(localData, cloudData, sourceOfTruth, syncContext, chan
             } else if (!resultCloudGroup.isArchive && !resultLocalGroup.isArchive) {
 
                 syncTabs(
-                    cloudTab => ({...cloudTab, new: true}),
+                    cloudTab => ({...cloudTab, missing: true}),
                     (localTab, localTabIndex, resultLocalTabs, resultCloudTabs) => {
                         if (isLocalTabKept(localTab)) {
                             resultLocalTabs.splice(localTabIndex, 0, localTab);
 
-                            const [cloudTab] = prepareCloudTabs([localTab], resultCloudGroup.isArchive);
+                            const [cloudTab] = prepareCloudTabs([localTab], resultCloudGroup);
                             resultCloudTabs.splice(localTabIndex, 0, cloudTab);
 
                             changes.cloud = true;
@@ -1187,22 +1285,31 @@ function syncDefaultGroup(localData, cloudData, sourceOfTruth, changes, isCloudM
     assignGroupKeys(localData.defaultGroupProps, cloudData.defaultGroupProps, sourceOfTruth, changes);
 }
 
+// mapped-container-1 => the first container that got it (docs/DESIGN-GROUPS.md §10)
+function getUnMap(containersMap) {
+    const unMap = new Map;
+
+    for (const [cookieStoreId, mappedCookieStoreId] of containersMap) {
+        unMap.getOrInsert(mappedCookieStoreId, cookieStoreId);
+    }
+
+    return unMap;
+}
+
 async function syncContainers(localData, cloudData, syncContext, changes) {
-    const localUnMap = new Map([...syncContext.localContainersMap].map(e => e.reverse()));
-    const cloudUnMap = new Map([...syncContext.cloudContainersMap].map(e => e.reverse()));
+    const localUnMap = getUnMap(syncContext.localContainersMap);
+    const cloudUnMap = getUnMap(syncContext.cloudContainersMap);
+
+    // the containers as the gist describes them
+    const cloudContainers = cloudData.containers;
 
     // the groups the cloud removes are saved too, until Groups.remove
     const savedLocalGroups = [...localData.groups, ...changes.local.groupsToRemove];
 
     // make mapped-container-1 => firefox-container-1; not in the local map: a new container from the cloud
     await mapDataContainers({...localData, groups: savedLocalGroups}, async mappedCookieStoreId => {
-        const cloudCookieStoreId = cloudUnMap.get(mappedCookieStoreId);
-
-        const newContainer = await Containers.create({
-            name: cloudData.containers[cloudCookieStoreId].name,
-            color: cloudData.containers[cloudCookieStoreId].color,
-            icon: cloudData.containers[cloudCookieStoreId].icon,
-        });
+        const cloudContainer = cloudContainers[cloudUnMap.get(mappedCookieStoreId)];
+        const newContainer = await Containers.create(Containers.toSupportedLook(cloudContainer, Object.values(cloudContainers)));
 
         syncContext.localContainers[newContainer.cookieStoreId] = newContainer;
         syncContext.localContainersMap.set(newContainer.cookieStoreId, mappedCookieStoreId);
@@ -1226,7 +1333,9 @@ async function syncContainers(localData, cloudData, syncContext, changes) {
         const cloudCookieStoreId = 'cloud-container-' + containerIndex++;
 
         cloudData.containers[cloudCookieStoreId] = {
-            ...syncContext.localContainers[localCookieStoreId],
+            // the gist keeps its description of a container (docs/DESIGN-CLOUD-UPLOAD.md §7)
+            ...cloudContainers[cloudUnMap.get(mappedCookieStoreId)]
+                ?? syncContext.localContainers[localCookieStoreId],
             cookieStoreId: cloudCookieStoreId,
         };
 
@@ -1239,8 +1348,8 @@ async function syncContainers(localData, cloudData, syncContext, changes) {
 async function mapContainers(localData, cloudData, syncContext) {
     const mappedCookieStoreIds = new Map;
 
-    function getMappedCookieStoreId({name, color, icon}) {
-        return mappedCookieStoreIds.getOrInsertComputed(`${name}${color}${icon}`, () => {
+    function getMappedCookieStoreId(container) {
+        return mappedCookieStoreIds.getOrInsertComputed(Containers.getLookKey(container), () => {
             return `mapped-container-${mappedCookieStoreIds.size + 1}`;
         });
     }
@@ -1254,8 +1363,13 @@ async function mapContainers(localData, cloudData, syncContext) {
     // every id is in the map already, the map func is never called
     await mapDataContainers(localData, null, syncContext.localContainersMap);
 
+    const cloudContainers = Object.values(cloudData.containers);
+
+    // a container of the gist goes by its look in this browser (docs/DESIGN-GROUPS.md §10)
     await mapDataContainers(cloudData, cookieStoreId => {
-        return getMappedCookieStoreId(cloudData.containers[cookieStoreId]);
+        const supportedLook = Containers.toSupportedLook(cloudData.containers[cookieStoreId], cloudContainers);
+
+        return getMappedCookieStoreId(supportedLook);
     }, syncContext.cloudContainersMap);
 }
 

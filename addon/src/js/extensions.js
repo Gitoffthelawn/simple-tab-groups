@@ -28,6 +28,8 @@ const storage = localStorage.create(Constants.MODULES.EXTENSIONS);
 const MOZ_EXTENSION_PROTOCOL = 'moz-extension:';
 const MOZ_EXTENSION_URL_REGEXP = new RegExp(`^${RegExp.escape(MOZ_EXTENSION_PROTOCOL)}//([^/]+)`);
 const OWN_ID = browser.runtime.id;
+const READ_AGAIN_DELAY = 50; // ms
+const READ_ATTEMPTS = 600; // 30 seconds of READ_AGAIN_DELAY
 
 const extensions = [];
 const idByUUID = new Map;
@@ -76,17 +78,21 @@ export function onChanged(listener) {
 }
 
 async function load() {
-    try {
-        const addons = await browser.management.getAll();
+    for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt++) {
+        try {
+            const addons = await browser.management.getAll();
 
-        return addons.filter(addon => addon.type === browser.management.ExtensionType.EXTENSION);
-    } catch (e) {
-        logger.warn("can't load extensions, retrying", e);
+            return addons.filter(addon => addon.type === browser.management.ExtensionType.EXTENSION);
+        } catch (e) {
+            if (attempt < READ_ATTEMPTS) {
+                logger.warn('retrying', e);
 
-        // management.getAll() rejects right at onInstalled (docs/BEHAVIOR-CREATE-TABS.md §49)
-        await Utils.wait(50);
-
-        return load();
+                // management.getAll() rejects right at onInstalled (docs/BEHAVIOR-CREATE-TABS.md §49)
+                await Utils.wait(READ_AGAIN_DELAY);
+            } else {
+                throw logger.error(e);
+            }
+        }
     }
 }
 

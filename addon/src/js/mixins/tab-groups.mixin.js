@@ -15,7 +15,7 @@ const mainStorage = localStorage.create(Constants.MODULES.BACKGROUND);
 export default {
     data() {
         this.PAGES = Constants.PAGES;
-        this.DEFAULT_NEW_TAB_CONTAINER = Groups.DEFAULT_NEW_TAB_CONTAINER;
+        this.NEW_GROUP = Constants.NEW_GROUP;
 
         return {
             debugMode: mainStorage.debugMode,
@@ -205,6 +205,14 @@ export default {
         onChangedContainers() {
             this.containers = this.getContainers();
             this.allTabsArray.forEach(this.mapTabContainer, this);
+            this.unSyncTabs.forEach(this.mapTabContainer, this);
+
+            // the tabs of an archive are frozen
+            for (const group of this.groups) {
+                if (group.isArchive) {
+                    group.tabs = group.tabs.map(tab => Object.freeze(this.mapTabContainer({...tab})));
+                }
+            }
         },
         getContainers() {
             return Containers.query({

@@ -63,7 +63,11 @@ The session values the cache knows — `Cache.KEYS` of a tab (`groupId`, `subGro
 `favIconUrl`, `thumbnail`) and `groupId` of a window — are written by `cache.js` only. The cache
 remembers the absence of a value too, so a write past it makes the cache a liar; the migrations
 go through `Cache` as well. Operations on one id and one key run one after another (the `Cache`
-queue, `DESIGN-QUEUES.md`), different keys in parallel. `getTabsSessionAndRemove` hands the
+queue, `DESIGN-QUEUES.md`), different keys in parallel. `Cache.loadTabGroup` reads the group from
+the session of a tab the cache has not seen yet. The read starts in `tabs.onCreated` and so stands
+in the queue of that key ahead of every write of a group to the tab: it gives the group the tab
+came with, and by it a fresh tab is told from one the browser brought back (`DESIGN-GROUPS.md` §9).
+`getTabsSessionAndRemove` hands the
 record of a closing window's tab to `tabsToRestore`: the url is the requested one when there is
 one, and then without a title — a tab still waiting for its page shows the title of no page.
 

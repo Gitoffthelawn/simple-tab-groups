@@ -1,8 +1,9 @@
 # Reference: Firefox behavior of plain `tabs.move` (no native groups)
 
 Verified live on Firefox 154–155 (August 2026), §7 on Firefox 158 (October 2026), §8 in October 2026, §9 and §10 on
-Firefox 161 (November 2026), with a throwaway
-test add-on, in a clean profile with no other add-ons. All tests — without pinned tabs. Every fact here is one browser build on one machine;
+Firefox 161 (November 2026), §11 on Firefox 163 (December 2026), with a throwaway
+test add-on, in a clean profile with no other add-ons. All tests — without pinned tabs, but R45.17 of §11, whose subject
+is the edge of the pinned tabs. Every fact here is one browser build on one machine;
 a claim is as strong as the runs cited next to it, and no stronger.
 
 Only facts confirmed by an actual test run belong here — never assumptions about how the browser
@@ -617,6 +618,74 @@ R45.14, the active tab dragged between `c` and `d`:
 21586ms  tabs.onMoved            a  0 → 2
 ```
 
+## 11. A tab `tabs.move` leaves where it is is not in the answer of the call: the only tab of a window moved inside it, and a tab sent across the edge of the pinned tabs
+
+§11 comes from `round-45`, run in December 2026 on Firefox 163.
+
+- **The only tab of a window, moved inside its window, is not in the answer, and no event is told** (R45.15): to
+  its own index, to the end of the strip (`index: -1`), and to an index past the end with its own window named —
+  each call resolves with an empty list.
+
+  | tab index | 0 |
+  | - | - |
+  | before | only* |
+  | `tabs.move(only, {index: 0})  // only is the only tab of its window, it stands at 0` — settled 254 ms | |
+  | to its own index | only* |
+  | `tabs.move(only, {index: -1})  // the end of the strip` — settled 253 ms | |
+  | to the end | only* |
+  | `tabs.move(only, {windowId: scene, index: 5})  // its own window named, an index past the end` — settled 253 ms | |
+  | past the end | only* |
+
+  ```text
+      1ms  tabs.move resolved    no tab in the answer
+      1ms  tabs.move resolved    no tab in the answer
+      1ms  tabs.move resolved    no tab in the answer
+  ```
+
+- **In a list, a tab that follows the only tab of the window lands right after it, and the answer names that tab
+  alone** (R45.16): `s1` stays at 0 and is left out of the answer; `m`, a tab of another window, arrives at index 1,
+  though the call named index 0 — the block forms after `s1`, as after a first mover that is in place (§5).
+
+  | tab index | 0 | 1 |
+  | - | - | - |
+  | before (scene) | a* | m |
+  | before (second) | s1* | |
+  | `tabs.move([s1, m], {windowId: second, index: 0})  // s1 is the only tab of second, m is a tab of the scene window and not its active one` — settled 259 ms | | |
+  | after (scene) | a* | |
+  | after (second) | s1* | m |
+
+  ```text
+      9ms  tabs.onDetached       m  from index:1
+      9ms  tabs.onAttached       m  to index:1  [second]
+      9ms  tabs.move resolved    m index:1 active:false hidden:false discarded:false  [second]
+  (2 tabs.onUpdated dropped, only these keys were kept: hidden/discarded/pinned/mutedInfo/openerTabId)
+  ```
+
+- **A tab sent across the edge of the pinned tabs is not moved and is not in the answer, and no event is told**
+  (R45.17): an unpinned tab sent to an index a pinned tab holds, and a pinned tab sent to an index an unpinned tab
+  holds. It is not moved as far as the edge either. A pinned tab sent to an index among the pinned ones moves, tells
+  `tabs.onMoved`, and is in the answer.
+
+  | tab index | 0 | 1 | 2 | 3 |
+  | - | - | - | - | - |
+  | before | p*(p) | q(p) | a | b |
+  | `tabs.move(b, {index: 0})  // b is not pinned, index 0 is held by the pinned p` — settled 255 ms | | | | |
+  | unpinned among the pinned | p*(p) | q(p) | a | b |
+  | `tabs.move(p, {index: 3})  // p is pinned, index 3 is held by b, which is not` — settled 255 ms | | | | |
+  | pinned among the unpinned | p*(p) | q(p) | a | b |
+  | `tabs.move(p, {index: 1})  // the control: the place of q, pinned too` — settled 256 ms | | | | |
+  | pinned among the pinned | q(p) | p*(p) | a | b |
+
+  ```text
+      1ms  tabs.move resolved    no tab in the answer
+      1ms  tabs.move resolved    no tab in the answer
+      2ms  tabs.onMoved          p  0 → 1
+      2ms  tabs.move resolved    p index:1 active:true hidden:false discarded:false
+  ```
+
+Not measured: a window with one visible tab and hidden ones; a list where one tab is refused at the edge and others
+move; a move to another window across the edge of its pinned tabs.
+
 ## Implications for STG code
 
 1. **A cross-window `tabs.move` reveals hidden tabs** (§1) — never assume a tab is still hidden
@@ -655,3 +724,7 @@ R45.14, the active tab dragged between `c` and `d`:
    hidden tabs** (§9) — the tabs of the unloaded groups of the window. The close comes after the
    resolve of `tabs.move`, so the call itself tells nothing of it. The rule of `tabs.remove`
    (BEHAVIOR-REMOVE-TABS.md §1) holds for a move as well: a visible tab has to stay behind.
+9. **The answer of `tabs.move` is not the list of the tabs that stand where they were asked to** (§11): the only tab
+   of a window is left out of it, though it stands in place and the rest of the list lands after it; a tab refused at
+   the edge of the pinned tabs is left out too, and it is not in place. `Tabs.moveNative` puts the first back into
+   its answer and leaves the second out (DESIGN-GROUPS.md §2), so a new group takes the only tab of its window.

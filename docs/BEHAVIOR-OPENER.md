@@ -661,6 +661,43 @@ active tab. `tabs.move(c, {windowId: second, index: -1})` activates `p` — not 
 active before, and not `y`, the right neighbour, which takes the focus of a moved tab without a
 link (BEHAVIOR-MOVE-TABS.md §9, R45.01). The table and the log are in BEHAVIOR-MOVE-TABS.md §9.
 
+### 22. A tab a page opens — by `window.open` or by a user's middle-click on a link — has that page's tab as its opener already in `tabs.onCreated`; a tab the user opens with Ctrl+T has no opener (R21.06–R21.08)
+
+From three tests of `round-21`, run in December 2026 on Firefox 163.0, Windows: the tabs of
+BEHAVIOR-CREATE-TABS.md §76, each made once from a tab in no container and once from a tab in a
+container. The opener is read in the tab `tabs.onCreated` carries and by `tabs.get` after the load.
+
+- **A tab opened from a page is linked to the tab of that page.** `window.open` from a page of the
+  add-on (R21.06) and a middle-click on the only link of a web page (R21.07): the opener is there
+  in `tabs.onCreated` and is the same after the load, in a container as without one.
+- **Ctrl+T gives a tab without an opener** (R21.08), whichever tab was active.
+
+Tested exactly this, with the settings of the browser as they are; what was not tried is listed in
+BEHAVIOR-CREATE-TABS.md §76.
+
+The lines are the notes of the tests.
+
+R21.06:
+
+```text
+fromPlain: opener at tabs.onCreated plainPage, now plainPage
+fromBoxed: opener at tabs.onCreated boxedPage, now boxedPage
+```
+
+R21.07:
+
+```text
+fromPlain: opener at tabs.onCreated plain, now plain
+fromBoxed: opener at tabs.onCreated boxed, now boxed
+```
+
+R21.08:
+
+```text
+newByPlain: opener at tabs.onCreated none, now none
+newByBoxed: opener at tabs.onCreated none, now none
+```
+
 ---
 
 ## The same round in a profile with Tree Style Tab

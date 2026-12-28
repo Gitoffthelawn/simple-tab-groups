@@ -69,8 +69,9 @@ without member tabs is dropped from the local record before that pass.
 While a copy is local, its tabs never reach the cloud. So when it returns (C1 with a copy that
 was local last sync, C4 when another device turned the upload on), the absence of a tab in the
 cloud does not mean "removed on another device", and the usual rule "keep local tabs since" does
-not apply. The copy and the cloud record merge by union: a tab present on both sides (by URL and
-container) is taken once, a tab present on one side only is kept — the cloud tabs are created
+not apply. The copy and the cloud record merge by union: a tab present on both sides (by the
+address and the container the group gives it, §7 "The container of a tab in the cloud") is taken
+once, a tab present on one side only is kept — the cloud tabs are created
 locally, the local tabs go to the cloud. The group settings come from the cloud as in any merge.
 From the next sync on the group is a regular one.
 
@@ -170,6 +171,33 @@ cloud meanwhile — the sync memory tells "I switched it" from "another device s
   and icon. Two containers of a device that share all three are one: after a sync a group, the
   default group or a tab of an archived group that named one of them may name the other, with its
   own cookies. This is deliberate and no bug: the user cannot tell such containers apart either.
+- **A container whose name, color or icon changes is another container.** The sync keeps no memory
+  of the containers: every sync decides by the looks alone (§7, "The containers of two browsers").
+  So when the user gives a container another icon, or the browser renames an icon at an update, the
+  device uploads it as a new container, and on the other devices the tabs of the groups open anew
+  in the container that description gets, without the cookies of the former one, which stays in the
+  browser. The same happens once on a device whose browser is updated and learns a color or an icon
+  it had to replace: the container it made in its place no longer is the one the gist describes.
+  And it happens when the device itself uploads the gist without a description whose look came
+  before the look it gave such a container, the last tab of that one being closed here: the look
+  moves back, and the next sync, with nothing changed, uploads the container as it looks in place
+  of its description. Two such containers take two uploads, and between them the tabs of one lie
+  in the gist under the description of the other.
+  A tab that is in use meanwhile is kept and gets a copy. Each of these happens once for a change:
+  no sync after it uploads or moves anything. Nothing of the user is lost by it. This is deliberate
+  and no bug: a memory of the containers and a match by a part of the look would remove these cases
+  and bring an upload of the gist at every sync and tabs in another container (`DESIGN-GROUPS.md`
+  §10, "This is deliberate and no bug").
+- **The probe of the new tab page** (§7, "The new tab page in the cloud") is a workaround for a
+  device without the permission `browserSettings`, and what it does not cover is left to the
+  user. A computer that did not show the page within 100 ms knows no address of its new tab page
+  until the session of the browser ends: with an add-on that replaces that page, a new tab from
+  the cloud is then uploaded as another tab, and the devices answer each other with one more tab
+  at every round. An add-on that replaces the page and is installed, removed or changed in the
+  middle of a session leaves the address stale until the browser restarts. The probe opens and
+  closes a pinned tab once per session of the browser: it shows in the tab strip for a moment at
+  the first sync, and may stay among the recently closed tabs of the browser. With the permission
+  there is no probe.
 
 ## 6. Data format
 
@@ -257,8 +285,10 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
      foreign ones. The keys go back into the data of the gist as they were when the merge is
      over, before the order of the keys is set (§6): an upload leaves them in the gist;
   5. the stubs go back, each in its place among the groups;
-  6. the containers of both sides get mapped ids (`mapContainers`): the containers with the same
-     name, color and icon get one on both sides, `mapped-container-N`, in place of their ids. A
+  6. the containers of both sides get mapped ids (`mapContainers`): a container of the gist and
+     the container of the device it names (below, "The containers of two browsers") get one on both
+     sides, `mapped-container-N`, in place of their ids; the containers of the device that look
+     the same share one. A
      mapped id holds no text of the user: the merge hands the groups and the tabs to code that
      reads the value as the id of a container (`Tabs.prepareForSave`), and a name of the user
      could read there as the default container.
@@ -351,6 +381,177 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
   a default container the name of this browser; a restore of a backup begins with the same call.
   The sync itself never reads the name of the browser. The names of IceCat are a measured fact
   (`BEHAVIOR-CREATE-TABS.md` §73).
+- **The containers of two browsers.** One gist is shared by devices whose browsers have different
+  colors and icons: a version adds one, renames one or removes one, and a fork may stay on an old
+  version for long. So a description of the gist may hold a name the browser of a device does not
+  have. Two rules keep such devices in step, with no list of names in the add-on and no state
+  between two syncs:
+
+  1. **Which container a description names** is decided in one place, `Containers.toSupportedLook`
+     (`DESIGN-GROUPS.md` §10): the container with the same name, color and icon; and for a color or
+     an icon the browser does not have, a container with the first look of the browser no other
+     description of the gist has. The answer depends on the gist and on the browser alone, so the
+     next sync finds the container this one created. A container the sync has to create is created
+     only when the merged local data names it. Containers of the device that look the same are one
+     container to the gist, and when the data comes back the sync names the first of them, as a
+     restore does (`DESIGN-GROUPS.md` §10): a group that names the first one keeps it.
+  2. **A device does not rewrite a description of the gist.** A container goes up under the
+     description the gist has for it, whatever it looks like on the device; a container the gist
+     does not describe yet goes up as the browser shows it. A device that wrote the look it gave
+     the container in place of the description would turn it into another container for every
+     device that knows the name, and each of them would answer with a copy of its tabs, sync after
+     sync.
+
+  A temporary container cannot stand in for a container the browser cannot show: every temporary
+  container has one name in the gist, so the device would upload the tab as a tab of a temporary
+  container, which is the rewriting of rule 2.
+
+  The examples. All containers have one name and one color, so each is named by its icon. *Home* has
+  Firefox 161, *work* has Firefox 160. `icon161` is an icon 160 does not have; `icon1` and `icon2`
+  are the first two icons of both browsers. A line is one sync: what the device holds after it, and
+  what the gist does.
+
+  **A container with an icon work does not have.**
+
+  ```txt
+  home → cloud   home  icon161: A            gist  icon161: A          the first gist
+  cloud → work   work  icon1: A              gist  the same            icon161 is not known at work: a new container,
+                                                                       with the first icon no description has
+  work → cloud   work  icon1: A, C           gist  icon161: A, C       C is opened at work; the gist keeps its description
+  cloud → home   home  icon161: A, C         gist  the same            C opens next to A
+  ```
+
+  A container of work with the same name and color and another icon is not taken for it: the look
+  differs, and the add-on does not guess.
+
+  **The gist describes two containers work cannot tell apart**, `icon161` and `icon1`.
+
+  ```txt
+  cloud → work   work  icon1: D, icon2: A    gist  icon161: A          icon1 is known and keeps its look; icon161 gets
+                                                   icon1: D            the next icon no description has
+  ```
+
+  **The browser of home renames an icon after the sync**: both were on 160, the gist holds
+  `icon160`, and 161 gives the container of home the icon `icon161`, the new name of `icon160`.
+
+  ```txt
+  home syncs     home  icon161: A            gist  icon161: A          the container of home is another one now:
+                                                                       the gist is uploaded with its new look
+  work syncs     work  icon160: —            gist  the same            icon161 is not known at work: A is closed in
+                       icon1: A                                        icon160 and opened anew in a new container
+  ```
+
+  **The browser of work learns the icon**: work had made `icon1` for `icon161`, and is updated to
+  161.
+
+  ```txt
+  work syncs     work  icon1: A              gist  icon1: A            icon161 is known now, and work has no such
+                                                                       container: its own one goes up as it looks
+  home syncs     home  icon161: —            gist  the same            A is closed in icon161 and opened anew in a new
+                       icon1: A                                        icon1; a tab in use is kept and gets a copy
+  ```
+
+  The first two examples change nothing after their last line. The last two are the price of
+  deciding by the looks alone (§5): one move of the tabs for one change, and then nothing.
+- **The container of a tab in the cloud.** A group that reopens the tabs of other containers moves
+  a tab into its container at the next request of the tab (`DESIGN-GROUPS.md` §9), on each device
+  at its own time: on one device the tab stands in the container of the group already, on another
+  not yet. Told by the container they stand in, the two would be two tabs, and each device would
+  answer the other with a copy. So the cloud holds what the group asks for, not what a device has
+  come to:
+
+  1. **A tab goes up under the container its group gives it**, not the one it stands in: the
+     answer of the question of an open tab, `Tabs.getCookieStoreIdByUrl`, asked with the names of the
+     merge — `cloud-container-default`, `mapped-container-N`, `temporary-container`. The rule is
+     the one the add-on itself goes by, the sync has no copy of it. Which container a tab gets is
+     decided by the device that uploads it, and by it alone. The settings are those of the group
+     whose record is built: the local group for a record made of the local tabs; the group of the
+     cloud for a local tab in use that goes back into the record of the cloud under trust in the
+     cloud. A tab the group does not decide for, one whose address is not of the web, goes up under
+     its own container, and a page of the browser under none.
+  2. **A tab of the cloud and a local tab are one tab** when they have one address and the group
+     gives both one container, by the same rule and the settings of the same group. The cloud
+     names a tab by that container already, so it is found by the device where the tab stands in
+     it and by the device that has not reopened the tab yet. The tabs of one address pair in their
+     order, the first with the first, in one pass. A pass by the container a tab stands in, made
+     first, would pair the wrong tabs where one address stands in a group twice, and a tab would
+     get the opener of another one.
+
+  Nothing else has to know of it. Under trust in the local data the records are built with the
+  containers the groups give, so they equal the gist by themselves. A tab the sync creates opens
+  in the container the cloud names, which is that container. A group that keeps the containers of
+  tabs gives each tab the container it stands in, so for such a group nothing differs. The tabs of
+  an archive and the union of §3 are paired the same way.
+
+  A group the cloud takes out of the archive is the one place where the pair is not enough. The
+  device holds the group archived, its tabs saved under the containers they stood in; the sync
+  pairs them with the tabs of the cloud, keeps the local records, and then creates every tab of
+  the group anew. So there a paired tab takes the container of the record of the cloud, as it
+  takes its sub-group: created by the local record, it would open where the archive held it.
+
+  A gist written before the cloud held the containers this way may name a tab by the container it
+  stood in. Its pair is found all the same, and the first upload under trust in the local data
+  writes the container the group gives. When the settings of a group change so that it gives the
+  two tabs of a pair different containers — the option is turned off, the container of the group
+  or an exclusion changes — they are two tabs again, once: the local one is closed and created in
+  the container of the cloud, or, being in use, is kept and gets a copy.
+- **The new tab page in the cloud.** A tab the sync creates by an address of the cloud does not
+  always show that address. A new window opens with `about:home` (`BEHAVIOR-CREATE-TABS.md` §26);
+  `tabs.create` takes neither `about:home` nor `about:newtab`, and a tab created without an address
+  shows the new tab page of its browser (§16), which is how `Tabs.create` opens both. So one tab
+  would be `about:home` on the device whose window opened with it and `about:newtab` on the device
+  that created it from the cloud: told by the address, each would find no pair for the tab of the
+  other and answer with one more tab, at every round. The rule: a tab goes to the cloud as what it
+  is, and the device that gets it decides how to create it and what to take for it.
+
+  | A local tab on | The cloud names it |
+  | - | - |
+  | `about:blank` | `about:blank` |
+  | `about:home` | `about:newtab` |
+  | `about:newtab` | `about:newtab` |
+  | the address of the new tab page of the device, where an add-on replaced that page | `about:newtab` |
+  | any other address | that address |
+
+  | The cloud names a tab | Its pair is a local tab on | With no pair the sync creates |
+  | - | - | - |
+  | `about:newtab` | `about:home`, `about:newtab` or the address of the new tab page of the device | a tab without an address: the browser opens its new tab page |
+  | `about:blank` | `about:blank` alone | `about:blank` |
+  | any other address | that address | that address |
+
+  One function gives the address the cloud names a tab by, `getCloudUrl` of `cloud.js`, to the two
+  places where the sync looks at an address: the record of a group built for the cloud, and the
+  pairing, for both of its sides. The creation needs nothing: `Tabs.create` opens `about:newtab` as
+  a tab without an address already, and the records built under trust in the local data hold the
+  addresses of the cloud, so they equal the gist by themselves. `about:blank` is not of that class:
+  the browser creates such a tab as it is asked, and it has to come back from the cloud as itself.
+  The setting of the browser "new tabs: a blank page" changes nothing: such a tab tells
+  `about:newtab` all the same (§78).
+
+  Where an add-on replaced the new tab page, a tab without an address tells the address of the
+  page of that add-on (§77; measured for a tab of Ctrl+T, taken as given for `tabs.create` without
+  an address). The device has to know that address, else it would upload the tab it created for
+  `about:newtab` as another tab. `getNewTabPageUrl` of `cloud.js` tells it at the start of every
+  sync:
+
+  - with the permission `browserSettings`, `browserSettings.newTabPageOverride` names it: the
+    address such a tab tells (§77, §78);
+  - without the permission the device probes it, once per session of the browser. The sync creates
+    a pinned inactive tab without an address through `Tabs.create` — the pinned tabs are outside
+    the logic of the add-on —, at the index 0: a tab without an index is placed by the setting of
+    new tabs, and after an active tab of a native group the browser would put it into that group
+    (the Firefox sources: `Tabbrowser.sys.mjs`, `#insertTabAtIndex`; not measured). It reads the tab until it tells an address other than `about:blank`,
+    for 100 ms at most and with no listener of its own, and closes it. The answer lies in the
+    module and in `storage.session`, which the browser clears at its restart, so a restart of the
+    background does not probe again. A tab that stayed on `about:blank` gives no address: until
+    the session of the browser ends, only `about:home` and `about:newtab` are the new tab page.
+
+  The address is kept the way the add-on keeps the address of any tab, a page of an extension by
+  the id of the extension (`DESIGN-URLS.md`). The probe is a workaround, not a part of the logic of
+  the add-on: one function nothing else depends on, and no code is made more complex for it. What
+  it does not cover is §5.
+
+  A backup, the archive and the undo of a removal are not touched by this: there a tab is saved
+  with the address it tells and created as before.
 - **The local save.** The read of the local data, the merge and the save of its result are one
   turn of the queue of the groups (`DESIGN-QUEUES.md` §2): an edit of the groups made meanwhile
   waits for the turn and lands on the merged groups. The settings have no queue, so of them the
@@ -383,8 +584,14 @@ trigger ──▶ cloudSync ──▶ Cloud.synchronization ──▶ the events
   holds the group as archived already, and it refuses such a group. Inside the turn it is not
   called on purpose: a function that takes the queue of the groups would hang the sync in its own
   turn. Then, when the groups changed, the sync brings into the browser only
-  the groups of `groupIds` that are not archived, each whole: it creates their missing tabs, puts
-  the sub-groups into the sessions, sorts the tabs, applies the sub-groups and the links, and hides
+  the groups of `groupIds` that are not archived, each whole: it creates their missing tabs, each
+  in the container the cloud names, with the id of its group and without the settings of the
+  group (`DESIGN-GROUPS.md` §9) — the cloud names a tab by the container its group gives it
+  (above, "The container of a tab in the cloud"), so the device that creates the tab has nothing
+  to decide, and a device that opened the tab elsewhere would upload the difference and get a copy
+  back from the device that has the original tab in use, one more at every round; a tab an older
+  gist names as it stood is taken by the settings of the group at its next request, as any open
+  tab — puts the sub-groups into the sessions, sorts the tabs, applies the sub-groups and the links, and hides
   the tabs of a group that is not loaded. The tabs of a group the merge did not change are not
   touched, and a new order of the groups alone moves no tab: the sort is inside a group. Then the
   sync rebuilds the menus and tells the open pages with `updated.all` of the groups. The marks

@@ -25,7 +25,7 @@ a page, the test makes the call of a module that the page makes.
   Every scenario of the spec that is not `(manual)` has one test, named by the scenario word for word; a scenario with
   a table has a test per row of the table.
 - A module without a spec has the file named after the module: `shared-state.test.js`, `version-utils.test.js`,
-  `json.test.js`, `utils.test.js`, `groups.test.js`.
+  `json.test.js`, `utils.test.js`, `groups.test.js`, `tabs.test.js`.
 - A test that stands on no scenario checks a promise of the inside of a module, which a spec does not make. Its name
   says what happens and what is expected.
 
@@ -53,8 +53,14 @@ is locally, and with the clearing has the value of a new install.
 `utils.test.js` is `Utils.isDeepEqual` alone, whether two values are equal as data: the merge of the sync, the
 storage and the pages compare by it.
 
-`groups.test.js` is one promise of `groups.js` so far: an archiving of a group on the device keeps the icon and the
-thumbnail of a tab that lie in its session alone, which the cache has not read (`docs/DESIGN-CLOUD-UPLOAD.md` §5).
+`groups.test.js` is two promises of `groups.js`: an archiving of a group on the device keeps the icon and the
+thumbnail of a tab that lie in its session alone, which the cache has not read (`docs/DESIGN-CLOUD-UPLOAD.md` §5); a
+new group takes the tabs of its window, the only tab of a window too — a group made for the window as the popup makes
+it, and the group the add-on makes for a new window (`docs/DESIGN-GROUPS.md` §2).
+
+`tabs.test.js` is one promise of `tabs.js`: the answer of `Tabs.moveNative` names every tab that stands where it was
+asked to, in the order of the list — the only tab of a window, which the browser leaves out of its own answer, and
+not a tab the browser refused to move across the edge of the pinned tabs (`docs/DESIGN-GROUPS.md` §2).
 
 `migration-entries-prop.js` is not a test: it is those entries and the data of the formats before them. The manifest is
 6.x, so the entries are "4", "5" and "6", and `3.0` is the format before them all. Their keys are real keys of the

@@ -1,0 +1,1839 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STG: sync between devices</title>
+
+<!--
+The page runs the real code of the add-on from addon/src, it has no copy of the sync rules of its own.
+Each device is a hidden iframe with this same page (?device=home, ?device=work): a browser of its own from browser-stub, its
+own background.js, tabs, containers and memory of the sync. The cloud is one model of a gist for both devices.
+The server has to serve the root of the project.
+-->
+
+<script type="importmap">
+{
+    "imports": {
+        "vue": "https://cdn.jsdelivr.net/npm/vue@3.5/dist/vue.esm-browser.prod.js",
+        "/js/": "./addon/src/js/",
+        "/background.js": "./addon/src/background.js",
+        "node:async_hooks": "data:text/javascript,export const {AsyncLocalStorage} = window.NODE_SHIMS",
+        "node:module": "data:text/javascript,export const {registerHooks} = window.NODE_SHIMS",
+        "node:fs": "data:text/javascript,export const {existsSync, readdirSync, readFileSync} = window.NODE_SHIMS",
+        "node:buffer": "data:text/javascript,export const {resolveObjectURL} = window.NODE_SHIMS",
+        "node:util": "data:text/javascript,export const {types} = window.NODE_SHIMS"
+    }
+}
+</script>
+
+<style>
+:root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f5f7, #1c1d21);
+    --card: light-dark(#fff, #26282e);
+    --line: light-dark(#d9dce2, #3b3e46);
+    --text: light-dark(#23262d, #e4e6eb);
+    --dim: light-dark(#6b7280, #9aa1ad);
+    --accent: light-dark(#2563eb, #7aa7ff);
+    --bad: light-dark(#b91c1c, #ff8f8f);
+    --good: light-dark(#15803d, #6ddb96);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; padding: 12px 16px; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; }
+h2 { margin: 0; font-size: 15px; }
+button, select, input, textarea { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled, select:disabled, input:disabled { opacity: .5; cursor: default; }
+input[type=checkbox] { margin: 0 4px 0 0; vertical-align: -1px; }
+summary { cursor: pointer; color: var(--dim); }
+fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.dim { color: var(--dim); }
+.bad { color: var(--bad); }
+.good { color: var(--good); }
+
+.presets { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: baseline; }
+.presets > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.presets button.current { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.hint { margin: 10px 0; padding: 8px 10px; background: var(--card); border-left: 3px solid var(--accent); border-radius: 4px; }
+.hint ol { margin: 4px 0 0; padding-left: 20px; }
+
+.scene { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: start; }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.panel > header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.arrows { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; position: sticky; top: 8px; }
+.arrows button { font-size: 18px; line-height: 1; padding: 8px 12px; }
+.arrows button.sync { font-size: 13px; font-weight: 600; }
+
+.group { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-top: 8px; }
+.group.archived { border-style: dashed; }
+.group > header { display: flex; gap: 5px; align-items: center; margin-bottom: 6px; }
+.group > header input, .group > header b { flex: 1; min-width: 0; font-weight: 600; }
+.options { display: grid; gap: 4px; margin-bottom: 6px; }
+.options label { display: flex; align-items: center; gap: 4px; }
+.options select { min-width: 0; }
+.options input:not([type=checkbox]) { flex: 1; min-width: 0; }
+.checks { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+
+.tab { border-top: 1px solid var(--line); padding: 4px 0; }
+.tab .row { display: flex; align-items: center; gap: 5px; }
+.tab .name { flex: 1; min-width: 0; }
+.tab .name.editable { cursor: pointer; }
+.tab .name div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .url { color: var(--dim); font-size: 11px; }
+.tab button { padding: 0 5px; }
+.tab .edit { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 6px; align-items: center; padding: 6px 0 4px 14px; }
+.tab img { width: 14px; height: 14px; }
+.badge { display: inline-block; vertical-align: middle; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); padding: 0 6px; border-radius: 9px; font-size: 11px; border: 1px solid var(--container, var(--line)); }
+.badge.colored { box-shadow: inset 8px 0 0 -3px var(--container); padding-left: 11px; }
+.line { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.line input { flex: 1 1 110px; min-width: 0; }
+
+textarea { width: 100%; min-height: 320px; font: 11px/1.35 ui-monospace, Consolas, monospace; white-space: pre; }
+.journal { margin-top: 12px; }
+.journal article { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-top: 5px; }
+.journal ul { margin: 2px 0 0; padding-left: 18px; }
+iframe { display: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script type="module">
+// ─────────────────────────────────── a device: a browser with the add-on inside an iframe ───────────────────────────────────
+
+// what browser-stub takes from Node
+function createNodeShims() {
+    const RealRequest = window.XMLHttpRequest;
+    const LOCALE_FOLDERS = ['en', 'uk'];
+
+    function requestFile(method, url) {
+        const request = new RealRequest;
+
+        request.open(method, String(url), false);
+        request.overrideMimeType('text/plain; charset=utf-8');
+        request.send();
+
+        return request;
+    }
+
+    return {
+        // an iframe has one context, there is no need to follow it through asynchronous steps
+        AsyncLocalStorage: class {
+            #store;
+
+            getStore() {
+                return this.#store;
+            }
+
+            run(store, func, ...args) {
+                const previousStore = this.#store;
+
+                this.#store = store;
+
+                try {
+                    return func(...args);
+                } finally {
+                    this.#store = previousStore;
+                }
+            }
+
+            exit(func, ...args) {
+                return this.run(undefined, func, ...args);
+            }
+        },
+        registerHooks() {}, // the browser itself loads the modules
+        existsSync(url) {
+            return String(url).endsWith('/') || requestFile('HEAD', url).status === 200;
+        },
+        readdirSync: () => LOCALE_FOLDERS.map(name => ({name, isDirectory: () => true})),
+        readFileSync(url, encoding) {
+            const text = requestFile('GET', url).responseText;
+
+            return encoding ? text : new TextEncoder().encode(text);
+        },
+        resolveObjectURL: () => undefined,
+        types: new Proxy({}, {get: () => () => false}),
+    };
+}
+
+// the add-on wraps the answer of the cloud into a Response of its own, and browser-stub does not see that it is still read
+function trackResponseReads() {
+    const {prototype} = window.Response;
+    const realJson = prototype.json;
+    const readSet = new Set;
+
+    prototype.json = function () {
+        const read = realJson.call(this);
+        const forget = () => readSet.delete(read);
+
+        readSet.add(read);
+        read.then(forget, forget);
+
+        return read;
+    };
+
+    return readSet;
+}
+
+// the virtual clock of browser-stub runs through setImmediate. It stands while an answer is read, else it runs hours ahead
+function createSetImmediate(readSet) {
+    const {port1, port2} = new MessageChannel;
+    const handlers = [];
+
+    port1.onmessage = () => {
+        if (readSet.size) {
+            Promise.allSettled(readSet).then(() => port2.postMessage(null));
+        } else {
+            handlers.shift()();
+        }
+    };
+
+    return handler => {
+        handlers.push(handler);
+        port2.postMessage(null);
+    };
+}
+
+async function startDevice(name) {
+    const {scene} = window.parent;
+    const projectUrl = new URL('./', location.href);
+
+    window.NODE_SHIMS = createNodeShims();
+    window.setImmediate = createSetImmediate(trackResponseReads());
+    window.process = {env: {}, rawListeners: () => [], listenerCount: () => 1, on() {}, off() {}};
+
+    // the add-on knows its background page by the address
+    history.replaceState(null, '', '/_generated_background_page.html');
+
+    const {launch} = await import(new URL('browser-stub/browser-stub.js?addonRoot=../addon/src/', projectUrl));
+    const profile = launch({after() {}}, {
+        time: scene.time,
+        locale: 'en',
+        permissions: ['browserSettings'],
+        extensions: scene.extensionsByDevice[name],
+        windows: [{tabs: [{url: 'https://pinned.example/', title: 'Pinned tab', pinned: true, active: true}]}],
+    });
+
+    profile.network('https://api.github.com/', request => scene.gist.answer(request, Response, profile.time));
+
+    const context = profile.addon.background();
+    const GLOBAL_NAMES = ['browser', 'localStorage', 'sessionStorage', 'BroadcastChannel', 'fetch', 'XMLHttpRequest', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'];
+
+    for (const globalName of GLOBAL_NAMES) {
+        Object.defineProperty(window, globalName, {value: context[globalName], configurable: true, writable: true});
+    }
+
+    // the clock stands while a hash is counted. The whole crypto cannot be replaced: browser-stub itself takes it from window
+    Object.defineProperty(window.crypto, 'subtle', {value: context.crypto.subtle, configurable: true});
+
+    await import('/background.js');
+    await profile.settled();
+
+    const [Constants, Groups, Tabs, Containers, Settings, Storage, Cache, Cloud, {Logs, Errors}] = await Promise.all([
+        import('/js/constants.js'),
+        import('/js/groups.js'),
+        import('/js/tabs.js'),
+        import('/js/containers.js'),
+        import('/js/settings.js'),
+        import('/js/storage.js'),
+        import('/js/cache.js'),
+        import('/js/sync/cloud/cloud.js?can-do-synchronization'),
+        import('/js/logger.js'),
+    ]);
+
+    const actions = createDeviceActions({profile, context, Constants, Groups, Tabs, Containers, Settings, Storage, Cache, Cloud, Logs, Errors});
+
+    await actions.setUp();
+
+    scene.deviceStarted(name, {
+        profile,
+        actionNames: Object.keys(actions),
+        // the arguments come from the page: a copy makes them objects of this iframe
+        run: (actionName, args) => actions[actionName](...structuredClone(args)),
+    });
+}
+
+// everything the user does on a device. Only the add-on itself changes the data, by the same functions its pages call
+function createDeviceActions({profile, context, Constants, Groups, Tabs, Containers, Settings, Storage, Cache, Cloud, Logs, Errors}) {
+    const {browser} = context;
+    const TEMPORARY_NAME = 'temporary';
+    const SHOWN_SETTING_KEYS = ['syncTabFavIcons', 'closePopupAfterSelectTab', 'colorScheme', 'temporaryContainerTitle', 'defaultGroupProps'];
+
+    function showLogArgument(arg) {
+        if (typeof arg === 'string') {
+            return arg;
+        }
+
+        return arg?.message ?? JSON.stringify(arg);
+    }
+
+    // the presets call a container by its name
+    function cookieStoreIdOf(containerName) {
+        if (!containerName) {
+            return Constants.DEFAULT_COOKIE_STORE_ID;
+        }
+
+        if (containerName === TEMPORARY_NAME) {
+            return Constants.TEMPORARY_CONTAINER;
+        }
+
+        const container = Object.values(Containers.query()).find(({name}) => name === containerName);
+
+        if (!container) {
+            throw new Error(`no container ${containerName}`);
+        }
+
+        return container.cookieStoreId;
+    }
+
+    async function getPinnedTab() {
+        const [pinnedTab] = await browser.tabs.query({pinned: true});
+
+        return pinnedTab;
+    }
+
+    // for the sync the active tab of a window is always "in use now", so the pinned one stays active
+    async function activatePinnedTab() {
+        const pinnedTab = await getPinnedTab();
+
+        await browser.tabs.update(pinnedTab.id, {active: true});
+        await profile.settled();
+    }
+
+    async function loadGroup(groupId) {
+        const {windowId} = await getPinnedTab();
+
+        await Groups.apply(windowId, groupId);
+        await profile.settled();
+        await activatePinnedTab();
+    }
+
+    // a tab opened outside of the group: its container is the one named
+    async function openTab({url, title, container, openerTabId}) {
+        if (url === 'about:home') {
+            const {id: windowId} = await browser.windows.create({});
+
+            await profile.settled();
+
+            const [homeTab] = await browser.tabs.query({windowId});
+
+            return homeTab.id;
+        }
+
+        const {windowId} = await getPinnedTab();
+        const tab = await Tabs.create({url, title, windowId, openerTabId, cookieStoreId: cookieStoreIdOf(container)});
+
+        await profile.settled();
+
+        return tab.id;
+    }
+
+    async function findTab(tabId) {
+        const {groups} = await Groups.load(null, true);
+
+        for (const group of groups) {
+            const tab = group.tabs.find(({id}) => id === tabId);
+
+            if (tab) {
+                return {group, tab};
+            }
+        }
+
+        throw new Error(`no tab ${tabId}`);
+    }
+
+    return {
+        async setUp() {
+            await Settings.save({
+                syncEnable: false,
+                syncOptionsLocation: Constants.SYNC_STORAGE_LOCAL,
+                autoBackupEnable: false,
+                showNotificationAfterGroupDelete: false,
+            });
+            await Storage.set({githubGistToken: 'token'});
+            await profile.settled();
+        },
+
+        async read() {
+            const {groups} = await Groups.load(null, true, {includeFavIconUrl: true});
+            const session = await browser.storage.session.get(null);
+            const settings = Object.fromEntries(SHOWN_SETTING_KEYS.map(key => [key, Settings.copy(key)]));
+            const supportedColors = await browser.contextualIdentities.getSupportedColors();
+            const supportedIcons = await browser.contextualIdentities.getSupportedIcons();
+
+            return structuredClone({
+                groups,
+                settings,
+                containers: Containers.query({temporaryContainers: true}),
+                loadedGroupIds: groups.filter(group => Cache.getWindowId(group.id)).map(group => group.id),
+                removedGroups: Object.entries(session)
+                    .filter(([key]) => key.startsWith('restore-group-'))
+                    .map(([, {id, title}]) => ({id, title})),
+                supportedColors: supportedColors.map(({color}) => color),
+                supportedIcons: supportedIcons.map(({icon}) => icon),
+                troubles: [
+                    ...Errors.get().map(({prefix, args}) => `an error in the log of the add-on: ${prefix} ${args.map(showLogArgument).join(' ')}`),
+                    ...[...profile.notModeled, ...context.uncaught].map(String),
+                    ...profile.mistakes.map(String),
+                ],
+            });
+        },
+
+        async sync(trustName = null) {
+            Logs.clear();
+
+            const {ok, error} = await Cloud.synchronization(trustName && Cloud[trustName]);
+
+            await profile.settled();
+
+            const sourceLog = Logs.get().find(({args}) => args[0] === 'sourceOfTruth:');
+
+            return {ok, error: error?.message ?? null, sourceOfTruth: sourceLog?.args[1] ?? null};
+        },
+
+        // ── groups
+
+        // options - the keys of the group, the containers in them are called by their names
+        async addGroup({title, tabs = [], options = {}, isLoaded = true}) {
+            const tabIds = [];
+
+            for (const {openerIndex, ...tab} of tabs) {
+                tabIds.push(await openTab({...tab, openerTabId: tabIds[openerIndex]}));
+            }
+
+            const {id: groupId} = await Groups.add(undefined, tabIds, title);
+
+            await profile.settled();
+
+            if (isLoaded) {
+                await loadGroup(groupId);
+            }
+
+            if (Object.keys(options).length) {
+                await this.updateGroup(groupId, this.nameToIdInOptions(options));
+            }
+
+            return groupId;
+        },
+        nameToIdInOptions({newTabContainer, excludeContainersForReOpen, ...options}) {
+            if (newTabContainer !== undefined) {
+                options.newTabContainer = cookieStoreIdOf(newTabContainer);
+            }
+
+            if (excludeContainersForReOpen) {
+                options.excludeContainersForReOpen = excludeContainersForReOpen.map(cookieStoreIdOf);
+            }
+
+            return options;
+        },
+        async updateGroup(groupId, options) {
+            await Groups.update(groupId, options);
+            await profile.settled();
+        },
+        async updateDefaultGroup(options) {
+            await Groups.updateDefault(options);
+            await profile.settled();
+        },
+        async removeGroup(groupId) {
+            await Groups.remove(groupId);
+            await profile.settled();
+        },
+        async restoreGroup(groupId) {
+            await Groups.restore(groupId);
+            await profile.settled();
+        },
+        async toggleArchive(groupId) {
+            await Groups.archiveToggle(groupId);
+            await profile.settled();
+        },
+        loadGroup,
+        async unloadGroup(groupId) {
+            await Groups.unload(groupId);
+            await profile.settled();
+        },
+
+        // ── tabs
+
+        async addTab(groupId, {url, title, cookieStoreId}) {
+            await Tabs.add(groupId, cookieStoreId, url, title);
+            await profile.settled();
+        },
+        async addNamedTab(groupId, {url, title, container}) {
+            await this.addTab(groupId, {url, title, cookieStoreId: cookieStoreIdOf(container)});
+        },
+        async removeTab(tabId) {
+            await Tabs.remove([tabId]);
+            await profile.settled();
+        },
+        // visit a tab: it loads, is active for a minute, then the pinned one becomes active again.
+        // url - the address typed in it
+        async visitTab(tabId, url = null) {
+            const {group} = await findTab(tabId);
+
+            if (Cache.getWindowId(group.id)) {
+                await browser.tabs.update(tabId, {active: true});
+            } else {
+                const {windowId} = await getPinnedTab();
+
+                await Groups.apply(windowId, group.id, tabId);
+            }
+
+            await profile.settled();
+
+            if (url) {
+                // the group could have reopened the tab in its container already
+                const [activeTab] = await browser.tabs.query({active: true});
+
+                await browser.tabs.update(activeTab.id, {url});
+                await profile.settled();
+            }
+
+            await profile.wait({minutes: 1});
+            await activatePinnedTab();
+        },
+        async moveTab(tabId, step) {
+            const {group, tab} = await findTab(tabId);
+            const neighbour = group.tabs[group.tabs.indexOf(tab) + step];
+
+            await Tabs.move([tabId], group.id, {newTabIndex: neighbour.index});
+            await profile.settled();
+        },
+        async setTabContainer(tabId, cookieStoreId) {
+            await Tabs.recreate([tabId], tab => ({...tab, cookieStoreId}));
+            await profile.settled();
+        },
+        async setTabOpener(tabId, openerTabId) {
+            await browser.tabs.update(tabId, {openerTabId});
+            await profile.settled();
+        },
+        async setTabFavIcon(tabId, favIconUrl) {
+            await Cache.setTabFavIcon(tabId, favIconUrl);
+        },
+        // a sub-group is a tab group of Firefox: subGroupId - join it, 'new' - create one, null - leave
+        async setTabSubGroup(tabId, subGroupId) {
+            const {group} = await findTab(tabId);
+
+            if (!subGroupId) {
+                await browser.tabs.ungroup([tabId]);
+            } else if (subGroupId === 'new') {
+                const nativeGroupId = await browser.tabs.group({tabIds: [tabId]});
+
+                await browser.tabGroups.update(nativeGroupId, {title: `Sub-group ${group.subGroups.length + 1}`});
+            } else {
+                const member = group.tabs.find(tab => tab.subGroupId === subGroupId);
+                const {groupId: nativeGroupId} = await browser.tabs.get(member.id);
+
+                await browser.tabs.group({tabIds: [tabId], groupId: nativeGroupId});
+            }
+
+            await profile.settled();
+        },
+
+        // ── containers and settings
+
+        async addContainer({name, icon, color}) {
+            await browser.contextualIdentities.create({name, icon, color});
+            await profile.settled();
+        },
+        async updateContainer(cookieStoreId, changes) {
+            await browser.contextualIdentities.update(cookieStoreId, changes);
+            await profile.settled();
+        },
+        async removeContainer(cookieStoreId) {
+            await browser.contextualIdentities.remove(cookieStoreId);
+            await profile.settled();
+        },
+        async saveSettings(changes) {
+            await Settings.save(changes);
+            await profile.settled();
+        },
+    };
+}
+
+// ───────────────────────────────────────────────────── the page ─────────────────────────────────────────────────────
+
+// one gist for both devices, like addon/test/github-gist-prop.js
+function createGist() {
+    const FILE_NAME = 'STG-backup.json';
+
+    let content = null; // the text of the file; null - there is no gist
+    let revision = 0; // every write of the file is a new revision
+    let number = 1; // a deleted gist and the one created after it are two different gists
+
+    function toJson(time) {
+        const contentSha = String(revision).padStart(40, '0');
+
+        return {
+            id: `gist${number}`,
+            public: false,
+            updated_at: new Date(time).toISOString(),
+            files: {[FILE_NAME]: {raw_url: `https://gist.githubusercontent.com/user/gist${number}/raw/${contentSha}/${FILE_NAME}`, content, truncated: false}},
+            history: [{version: `commit${revision}`}],
+        };
+    }
+
+    return {
+        get content() {
+            return content;
+        },
+        get revision() {
+            return revision;
+        },
+        write(text) {
+            content = text;
+            revision++;
+        },
+        remove() {
+            content = null;
+            number++;
+        },
+        async answer(request, Response, time) {
+            const {pathname} = new URL(request.url);
+
+            if (request.method === 'GET') {
+                if (pathname === '/gists') {
+                    return Response.json(content === null ? [] : [toJson(time)]);
+                }
+
+                if (pathname.endsWith('/commits')) {
+                    return Response.json([{version: `commit${revision}`}]);
+                }
+
+                return Response.json(toJson(time));
+            }
+
+            const body = await request.json();
+
+            this.write(body.files[FILE_NAME].content);
+
+            return Response.json(toJson(time), {status: request.method === 'POST' ? 201 : 200});
+        },
+    };
+}
+
+// ── the scene: two devices and a gist
+
+const DEVICE_TITLES = {home: 'Home', work: 'Work'};
+const DEVICE_NAMES = Object.keys(DEVICE_TITLES);
+const NOTES_EXTENSION = {id: 'notes@example.com', name: 'Notes'};
+
+// new iframes, a new gist. Gives {home, work, gist}: a device has the actions of createDeviceActions
+async function createScene() {
+    const {promise, resolve} = Promise.withResolvers();
+    const gist = createGist();
+    const deviceByName = new Map;
+
+    document.querySelectorAll('iframe').forEach(iframe => iframe.remove());
+
+    window.scene = {
+        gist,
+        time: Date.now(),
+        // one more add-on at work - so that the uuid of the same add-on differs on the devices
+        extensionsByDevice: {home: [NOTES_EXTENSION], work: [{id: 'other@example.com', name: 'Other'}, NOTES_EXTENSION]},
+        deviceStarted(name, device) {
+            deviceByName.set(name, device);
+
+            if (deviceByName.size === DEVICE_NAMES.length) {
+                resolve();
+            }
+        },
+    };
+
+    for (const name of DEVICE_NAMES) {
+        const iframe = document.createElement('iframe');
+
+        iframe.src = `?device=${name}`;
+        document.body.append(iframe);
+    }
+
+    await promise;
+
+    // each device has a clock of its own. A minute passes between two actions, and the clocks of the devices stay level
+    async function passMinute() {
+        const profiles = Array.from(deviceByName.values(), device => device.profile);
+        const time = Math.max(...profiles.map(profile => profile.time)) + 60_000;
+
+        for (const profile of profiles) {
+            await profile.wait(time - profile.time);
+        }
+    }
+
+    const scene = {gist};
+
+    for (const [name, {actionNames, run}] of deviceByName) {
+        scene[name] = Object.fromEntries(actionNames.map(actionName => [actionName, async (...args) => {
+            if (actionName !== 'read') {
+                await passMinute();
+            }
+
+            return run(actionName, args);
+        }]));
+    }
+
+    return scene;
+}
+
+// ── the view: one shape for a device and for the cloud, the page shows it and the journal is written by it
+
+const NO_CONTAINER = {name: 'Default'};
+const TEMPORARY_CONTAINER_ID = 'temporary-container';
+
+function createView({groups, containers, settings, loadedGroupIds = []}, isCloud) {
+    function containerOf(cookieStoreId) {
+        if (cookieStoreId === TEMPORARY_CONTAINER_ID) {
+            return {cookieStoreId, name: 'temporary'};
+        }
+
+        if (!cookieStoreId || cookieStoreId.includes('default')) {
+            return NO_CONTAINER;
+        }
+
+        return containers[cookieStoreId] ?? {cookieStoreId, name: `no such container: ${cookieStoreId}`};
+    }
+
+    function createTabView(tab, index, tabs) {
+        const opener = tab.openerOffset
+            ? tabs[index + tab.openerOffset]
+            : tabs.find(({id}) => id && id === tab.openerTabId && id !== tab.id);
+
+        return {...tab, container: containerOf(tab.cookieStoreId), openerTitle: opener && (opener.title || opener.url)};
+    }
+
+    return {
+        isCloud,
+        settings,
+        containers,
+        containerOf,
+        groups: groups.map(group => ({
+            ...group,
+            isStub: !group.tabs,
+            isLoaded: loadedGroupIds.includes(group.id),
+            tabs: (group.tabs ?? []).map(createTabView),
+        })),
+    };
+}
+
+function createCloudView(gist) {
+    if (gist.content === null) {
+        return null;
+    }
+
+    try {
+        const {groups, containers, version, ...settings} = JSON.parse(gist.content);
+
+        return createView({groups, containers, settings: {version, ...settings}}, true);
+    } catch (error) {
+        return {error: `this is not the data of the add-on: ${error.message}`};
+    }
+}
+
+// ── the journal: how the view after an action differs from the view before it
+
+const nameContainer = ({name, icon, color}) => icon ? `${name} (${icon}, ${color})` : name;
+const nameTab = ({title, url, container}) => `${title && title !== url ? `"${title}" ` : ''}${url} [${nameContainer(container)}]`;
+
+function describeValue(key, value, view) {
+    if (key === 'newTabContainer') {
+        return nameContainer(view.containerOf(value));
+    }
+
+    if (['excludeContainersForReOpen', 'catchTabContainers'].includes(key)) {
+        return `[${(value ?? []).map(id => nameContainer(view.containerOf(id))).join(', ')}]`;
+    }
+
+    if (key === 'defaultGroupProps') {
+        return `{${Object.entries(value ?? {}).map(([key, value]) => `${key}: ${describeValue(key, value, view)}`).join(', ')}}`;
+    }
+
+    return JSON.stringify(value);
+}
+
+function describeKeys(before, after, keys, viewBefore, viewAfter) {
+    const lines = [];
+
+    for (const key of keys) {
+        const valueBefore = describeValue(key, before[key], viewBefore);
+        const valueAfter = describeValue(key, after[key], viewAfter);
+
+        if (valueBefore !== valueAfter) {
+            lines.push(`${key}: ${valueBefore} → ${valueAfter}`);
+        }
+    }
+
+    return lines;
+}
+
+// a live tab of a device is known by its id, a saved one - by its address, container and number among the same ones
+function groupTabsByKey(tabs, isById) {
+    const tabByKey = new Map;
+    const countByName = new Map;
+
+    for (const tab of tabs) {
+        if (isById) {
+            tabByKey.set(tab.id, tab);
+            continue;
+        }
+
+        const name = `${tab.url}\n${nameContainer(tab.container)}`;
+        const count = (countByName.get(name) ?? 0) + 1;
+
+        countByName.set(name, count);
+        tabByKey.set(`${name}\n${count}`, tab);
+    }
+
+    return tabByKey;
+}
+
+function describeTabs(groupBefore, groupAfter, isCloud) {
+    const lines = [];
+    const isById = !isCloud && !groupBefore.isArchive && !groupAfter.isArchive;
+    const tabBeforeByKey = groupTabsByKey(groupBefore.tabs, isById);
+    const tabAfterByKey = groupTabsByKey(groupAfter.tabs, isById);
+    const subGroupTitleOf = (group, tab) => group.subGroups?.find(({id}) => id === tab.subGroupId)?.title ?? 'none';
+
+    for (const [key, tab] of tabBeforeByKey) {
+        if (!tabAfterByKey.has(key)) {
+            lines.push(`− ${nameTab(tab)}`);
+        }
+    }
+
+    for (const [key, tab] of tabAfterByKey) {
+        const tabBefore = tabBeforeByKey.get(key);
+
+        if (!tabBefore) {
+            lines.push(`+ ${nameTab(tab)}`);
+            continue;
+        }
+
+        for (const [name, before, after] of [
+            ['address', tabBefore.url, tab.url],
+            ['title', tabBefore.title, tab.title],
+            ['container', nameContainer(tabBefore.container), nameContainer(tab.container)],
+            ['opened from', tabBefore.openerTitle ?? 'none', tab.openerTitle ?? 'none'],
+            ['sub-group', subGroupTitleOf(groupBefore, tabBefore), subGroupTitleOf(groupAfter, tab)],
+            ['icon', tabBefore.favIconUrl ? 'set' : 'none', tab.favIconUrl ? 'set' : 'none'],
+        ]) {
+            if (before !== after) {
+                lines.push(`${nameTab(tab)}: ${name} ${before} → ${after}`);
+            }
+        }
+    }
+
+    const sameKeysBefore = Array.from(tabBeforeByKey.keys()).filter(key => tabAfterByKey.has(key));
+    const sameKeysAfter = Array.from(tabAfterByKey.keys()).filter(key => tabBeforeByKey.has(key));
+
+    if (sameKeysBefore.join() !== sameKeysAfter.join()) {
+        lines.push('the order of the tabs changed');
+    }
+
+    return lines;
+}
+
+const GROUP_KEYS_APART = new Set(['id', 'title', 'tabs', 'subGroups', 'isStub', 'isLoaded']);
+
+function describeChanges(before, after) {
+    if (!before || !after || before.error || after.error) {
+        const isSame = JSON.stringify(before) === JSON.stringify(after);
+
+        return isSame ? [] : [after?.error ?? (after ? 'the data appeared' : 'no data')];
+    }
+
+    const lines = [];
+    const groupBeforeById = new Map(before.groups.map(group => [group.id, group]));
+    const groupAfterById = new Map(after.groups.map(group => [group.id, group]));
+    const nameGroup = group => `group "${group.title ?? 'no content, not uploaded to the cloud'}"`;
+
+    for (const group of before.groups) {
+        if (!groupAfterById.has(group.id)) {
+            lines.push(`− ${nameGroup(group)}`);
+        }
+    }
+
+    for (const group of after.groups) {
+        const groupBefore = groupBeforeById.get(group.id);
+
+        if (!groupBefore) {
+            lines.push(`+ ${nameGroup(group)}`, ...group.tabs.map(tab => `+ ${nameTab(tab)}`));
+            continue;
+        }
+
+        if (group.isStub !== groupBefore.isStub) {
+            if (group.isStub) {
+                lines.push(`${nameGroup(groupBefore)}: only a stub is left instead of the content`);
+            } else {
+                lines.push(`${nameGroup(group)}: the content is back instead of the stub`, ...group.tabs.map(tab => `+ ${nameTab(tab)}`));
+            }
+
+            continue;
+        }
+
+        const keys = new Set([...Object.keys(groupBefore), ...Object.keys(group)]).difference(GROUP_KEYS_APART);
+        const changes = [
+            ...describeKeys(groupBefore, group, ['title', ...keys], before, after),
+            ...describeTabs(groupBefore, group, after.isCloud),
+        ];
+
+        lines.push(...changes.map(change => `${nameGroup(group)}: ${change}`));
+    }
+
+    if (before.groups.map(({id}) => id).filter(id => groupAfterById.has(id)).join() !== after.groups.map(({id}) => id).filter(id => groupBeforeById.has(id)).join()) {
+        lines.push('the order of the groups changed');
+    }
+
+    // the numbers of the containers in the cloud are given anew each time, so the containers are compared by their look
+    const looksBefore = Object.values(before.containers).map(nameContainer);
+    const looksAfter = Object.values(after.containers).map(nameContainer);
+
+    lines.push(...looksBefore.filter(look => !looksAfter.includes(look)).map(look => `− container ${look}`));
+    lines.push(...looksAfter.filter(look => !looksBefore.includes(look)).map(look => `+ container ${look}`));
+
+    const settingKeys = new Set([...Object.keys(before.settings), ...Object.keys(after.settings)]);
+
+    lines.push(...describeKeys(before.settings, after.settings, settingKeys, before, after).map(change => `setting ${change}`));
+
+    return lines;
+}
+
+// ── the presets. prepare gets the devices and the cloud ready by real actions and syncs, then the user clicks
+
+const PROJECTS = {name: 'Projects', icon: 'briefcase', color: 'orange'};
+const BANKING = {name: 'Banking', icon: 'dollar', color: 'green'};
+const MAIL_TAB = {url: 'https://mail.example/', title: 'Mail'};
+const LETTER_TAB = {url: 'https://mail.example/letter', title: 'Letter', openerIndex: 0};
+const TASKS_TAB = {url: 'https://tasks.example/', title: 'Tasks', container: 'Projects'};
+const BANK_TAB = {url: 'https://bank.example/', title: 'Bank', container: 'Banking'};
+const TEMPORARY_TAB = {url: 'https://temporary.example/', title: 'One-time', container: 'temporary'};
+const NEWS_TAB = {url: 'https://news.example/', title: 'News'};
+
+const ICON = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="tomato"/></svg>';
+
+async function addContainers(device, containers = [PROJECTS, BANKING]) {
+    for (const container of containers) {
+        await device.addContainer(container);
+    }
+}
+
+async function syncOrThrow(device, trustName) {
+    const {ok, error} = await device.sync(trustName);
+
+    if (!ok) {
+        throw new Error(`preparation: the sync failed: ${error}`);
+    }
+}
+
+async function syncBoth({home, work}) {
+    await syncOrThrow(home);
+    await syncOrThrow(work);
+}
+
+function editCloud({gist}, change) {
+    const cloudData = JSON.parse(gist.content);
+
+    change(cloudData);
+    gist.write(JSON.stringify(cloudData));
+}
+
+async function getTab(device, title) {
+    const {groups} = await device.read();
+
+    return groups.flatMap(({tabs}) => tabs).find(tab => tab.title === title || tab.url === title);
+}
+
+// a group at home, two containers, both devices are synced
+async function prepareSynced(scene, {tabs = [MAIL_TAB, LETTER_TAB, TASKS_TAB, BANK_TAB], options, containers} = {}) {
+    await addContainers(scene.home, containers);
+
+    const groupId = await scene.home.addGroup({title: 'Daily', tabs, options});
+
+    await syncBoth(scene);
+
+    return groupId;
+}
+
+const PRESET_SECTIONS = [
+    ['Tabs', [
+        {
+            title: 'Everything at once',
+            steps: [
+                'Home → cloud: the cloud has the group with all the tabs and the descriptions of the containers. The temporary container has one common name, the page of the browser is in the Default container.',
+                'Cloud → work: the same tabs, the containers are created.',
+                '"Sync both": nothing changes.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({
+                    title: 'Mixed',
+                    tabs: [
+                        MAIL_TAB, LETTER_TAB, TASKS_TAB, BANK_TAB, TEMPORARY_TAB,
+                        {url: 'about:newtab'},
+                        {url: 'about:newtab', container: 'Projects'},
+                        {url: 'about:blank'},
+                        {url: 'about:config', title: 'about:config'},
+                        {url: 'view-source:https://mail.example/', title: 'Source of Mail'},
+                        {url: `moz-extension://${NOTES_EXTENSION.id}/notes.html`, title: 'Notes', container: 'Banking'},
+                    ],
+                });
+            },
+        },
+        {
+            title: 'Synced',
+            steps: ['A clean start: both devices and the cloud are the same. Change anything and sync.'],
+            prepare: scene => prepareSynced(scene),
+        },
+        {
+            title: 'New at home, closed at work',
+            steps: [
+                'After the last sync "News" was opened at home, and "Bank" was closed at work.',
+                'Sync work, then home, then work: "Bank" is closed everywhere, "News" is everywhere.',
+                'Click the preset again and start with home: the cloud changed before work told about the closed tab, so "Bank" opens at work again.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene);
+                const bankTab = await getTab(scene.work, 'Bank');
+
+                await scene.home.addNamedTab(groupId, NEWS_TAB);
+                await scene.work.removeTab(bankTab.id);
+            },
+        },
+        {
+            title: 'The tab was used',
+            steps: [
+                '"Bank" is closed at home, and the cloud already knows it. At work "Bank" was visited after the last sync.',
+                'Sync work: "Bank" stays and goes back to the cloud. Sync home: "Bank" is open again.',
+                'The arrow "Cloud → work" instead of the sync: "Bank" closes, when you trust the cloud by hand such tabs are not kept.',
+            ],
+            async prepare(scene) {
+                await prepareSynced(scene);
+
+                const homeTab = await getTab(scene.home, 'Bank');
+                const workTab = await getTab(scene.work, 'Bank');
+
+                await scene.work.visitTab(workTab.id);
+                await scene.home.removeTab(homeTab.id);
+                await syncOrThrow(scene.home);
+            },
+        },
+        {
+            title: 'New tab and blank tab',
+            steps: [
+                'The group at home has the home page of a window (about:home), a new tab (about:newtab) and a blank one (about:blank).',
+                'Sync home: in the cloud the first two are about:newtab, the third is about:blank.',
+                'Sync work: two new tabs and one blank tab. "Sync both": nothing is added.',
+            ],
+            async prepare({home}) {
+                await home.addGroup({title: 'Blank', tabs: [{url: 'about:home'}, {url: 'about:newtab'}, {url: 'about:blank'}, MAIL_TAB]});
+            },
+        },
+        {
+            title: 'Opener and sub-group',
+            steps: [
+                'At home "Letter" was opened from "Mail", "Tasks" and "Bank" are in a sub-group, a tab group of Firefox.',
+                'Sync home, sync work: work has the same links between the tabs and the same sub-group.',
+                '"Sync both": nothing changes.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({title: 'Daily', tabs: [MAIL_TAB, LETTER_TAB, TASKS_TAB, BANK_TAB]});
+
+                const tasksTab = await getTab(home, 'Tasks');
+                const bankTab = await getTab(home, 'Bank');
+
+                await home.setTabSubGroup(tasksTab.id, 'new');
+
+                const {subGroupId} = await getTab(home, 'Tasks');
+
+                await home.setTabSubGroup(bankTab.id, subGroupId);
+            },
+        },
+        {
+            title: 'Tab icons',
+            steps: [
+                'At home "Mail" has an icon of its own. The sync of tab icons is on at home and off at work. The cloud has no icon yet.',
+                'Sync home: the icon is in the cloud. Sync work: the unloaded tab got the icon, the cloud did not change.',
+            ],
+            async prepare(scene) {
+                await prepareSynced(scene);
+
+                const mailTab = await getTab(scene.home, 'Mail');
+
+                await scene.home.setTabFavIcon(mailTab.id, ICON);
+                await scene.home.saveSettings({syncTabFavIcons: true});
+            },
+        },
+    ]],
+    ['Containers', [
+        {
+            title: 'Reopen in the container of the group',
+            steps: [
+                'The group opens tabs in Projects and reopens there the tabs of other containers. At home "Mail" and "Bank" were opened before that and are still in their own containers.',
+                'Sync home: in the cloud all the tabs are in Projects, at home they are not touched.',
+                'Sync work: the tabs open in Projects at once. "Sync both": no copies.',
+                'Visit "Mail" at home: the group reopens it in Projects. The sync adds nothing.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({title: 'Daily', tabs: [MAIL_TAB, TASKS_TAB, BANK_TAB], options: {newTabContainer: 'Projects', ifDifferentContainerReOpen: true}});
+            },
+        },
+        {
+            title: 'The same, excluding Banking',
+            steps: [
+                'Like the previous preset, but the group excludes Banking.',
+                'Sync home: in the cloud "Mail" is in Projects, and "Bank" is in Banking. Sync work: the same.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({
+                    title: 'Daily',
+                    tabs: [MAIL_TAB, TASKS_TAB, BANK_TAB],
+                    options: {newTabContainer: 'Projects', ifDifferentContainerReOpen: true, excludeContainersForReOpen: ['Banking']},
+                });
+            },
+        },
+        {
+            title: 'Do not reopen',
+            steps: [
+                'The group opens new tabs in Projects, but does not touch the tabs of other containers.',
+                'Sync home, sync work: every tab is still in its own container, "Mail" is in Default.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({title: 'Daily', tabs: [MAIL_TAB, TASKS_TAB, BANK_TAB], options: {newTabContainer: 'Projects'}});
+            },
+        },
+        {
+            title: 'Reopening turned off',
+            steps: [
+                'The group reopened tabs in Projects, this was turned off at home. At home "Mail" is still in Default, at work it is in Projects.',
+                'Sync home: in the cloud "Mail" is now in Default.',
+                'Sync work: "Mail" is closed in Projects and opened in Default, once.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene, {tabs: [MAIL_TAB, TASKS_TAB], options: {newTabContainer: 'Projects', ifDifferentContainerReOpen: true}});
+
+                await scene.home.updateGroup(groupId, {ifDifferentContainerReOpen: false});
+            },
+        },
+        {
+            title: 'Unknown container icon',
+            steps: [
+                'In the cloud the container Projects has the icon robot, the browser at work does not know it.',
+                'Sync work: Projects is created with the first icon of the browser, the cloud keeps robot, nothing is uploaded.',
+                'Open one more tab in this Projects at work and sync: the cloud still has one Projects with robot.',
+                'Home does not know robot either: for the cloud its Projects (briefcase) is another container now.',
+            ],
+            async prepare(scene) {
+                await addContainers(scene.home);
+                await scene.home.addGroup({title: 'Daily', tabs: [MAIL_TAB, TASKS_TAB]});
+                await syncOrThrow(scene.home);
+                editCloud(scene, ({containers}) => {
+                    Object.values(containers).find(({name}) => name === 'Projects').icon = 'robot';
+                });
+            },
+        },
+        {
+            title: 'Container renamed',
+            steps: [
+                'After the sync the container Projects was renamed to Office at home.',
+                'Sync home: the cloud has Office instead of Projects.',
+                'Sync work: Office is created, "Tasks" is closed in Projects and opened in Office. The old Projects stays at work.',
+            ],
+            async prepare(scene) {
+                await prepareSynced(scene);
+
+                const {containers} = await scene.home.read();
+                const projects = Object.values(containers).find(({name}) => name === 'Projects');
+
+                await scene.home.updateContainer(projects.cookieStoreId, {name: 'Office'});
+            },
+        },
+        {
+            title: 'Two equal containers',
+            steps: [
+                'Home has two containers Projects that look the same, each with a tab of its own.',
+                'Sync home: the cloud has one Projects. Sync work: one Projects, both tabs are in it.',
+                '"Sync both": at home the tabs are still in their own containers, no copies.',
+            ],
+            async prepare({home}) {
+                await home.addContainer(PROJECTS);
+
+                const groupId = await home.addGroup({title: 'Daily', tabs: [TASKS_TAB]});
+
+                await home.addContainer(PROJECTS);
+
+                const {containers} = await home.read();
+                const {cookieStoreId} = Object.values(containers).at(-1);
+
+                await home.addTab(groupId, {url: NEWS_TAB.url, title: NEWS_TAB.title, cookieStoreId});
+            },
+        },
+        {
+            title: 'Temporary container',
+            steps: [
+                'Home has two tabs in two different temporary containers, the group opens new tabs in a temporary one.',
+                'Sync home: in the cloud both have one name, the temporary container. Sync work: each has a new temporary container of its own.',
+                '"Sync both": nothing changes.',
+            ],
+            async prepare({home}) {
+                await home.addGroup({
+                    title: 'One-time things',
+                    tabs: [MAIL_TAB, TEMPORARY_TAB, {...NEWS_TAB, container: 'temporary'}],
+                    options: {newTabContainer: 'temporary'},
+                });
+            },
+        },
+        {
+            title: 'Container deleted',
+            steps: [
+                'After the sync Projects was deleted at home. The tab "Tasks" was in it, and it was the container of the group.',
+                'Sync home: in the cloud the group opens tabs in Default, "Tasks" is in a temporary container.',
+                'Sync work: the same.',
+            ],
+            async prepare(scene) {
+                await prepareSynced(scene, {options: {newTabContainer: 'Projects'}});
+
+                const {containers} = await scene.home.read();
+                const projects = Object.values(containers).find(({name}) => name === 'Projects');
+
+                await scene.home.removeContainer(projects.cookieStoreId);
+            },
+        },
+    ]],
+    ['Group', [
+        {
+            title: 'Archive',
+            steps: [
+                'The group was archived at home.',
+                'Sync home, sync work: the tabs at work are closed, the group is archived with the same tabs and containers.',
+                'Unarchive it on any device and sync both: the tabs are open in their containers.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene);
+
+                await scene.home.toggleArchive(groupId);
+            },
+        },
+        {
+            title: 'Upload turned off',
+            steps: [
+                '"Upload to the cloud" of the group is unchecked at home.',
+                'Sync home: only a stub of the group is left in the cloud. Sync work: the group and its tabs are in place, the checkbox is unchecked.',
+                'From now on the groups are independent: change the tabs, the sync does not carry them over.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene);
+
+                await scene.home.updateGroup(groupId, {uploadToCloud: false});
+            },
+        },
+        {
+            title: 'Upload turned on again',
+            steps: [
+                'The group was not uploaded from both devices, "News" was added at home, "Maps" at work. Then the upload was turned on again at home.',
+                'Sync home, work, home: the tabs are merged, both devices have "News" and "Maps", no extra copies.',
+            ],
+            async prepare(scene) {
+                const {home, work} = scene;
+                const groupId = await prepareSynced(scene);
+
+                await home.updateGroup(groupId, {uploadToCloud: false});
+                await syncBoth(scene);
+                await home.addNamedTab(groupId, NEWS_TAB);
+                await work.addNamedTab(groupId, {url: 'https://maps.example/', title: 'Maps'});
+                await syncBoth(scene);
+                await home.updateGroup(groupId, {uploadToCloud: true});
+            },
+        },
+        {
+            title: 'Group deleted',
+            steps: [
+                'The group was deleted at home.',
+                'Sync home, sync work: the group is nowhere.',
+                'Click "Undelete" at home and sync both: the group is everywhere again, with its containers.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene);
+
+                await scene.home.removeGroup(groupId);
+            },
+        },
+        {
+            title: 'Changed on both',
+            steps: [
+                'The group was renamed at home, its container and a setting of the add-on were changed at work.',
+                'The device that syncs first sets all the settings: the second one sees that the cloud has changes, takes it as a whole and loses its own edits.',
+            ],
+            async prepare(scene) {
+                const groupId = await prepareSynced(scene);
+                const {containers} = await scene.work.read();
+                const banking = Object.values(containers).find(({name}) => name === 'Banking');
+
+                await scene.home.updateGroup(groupId, {title: 'Daily at home'});
+                await scene.work.updateGroup(groupId, {newTabContainer: banking.cookieStoreId});
+                await scene.work.saveSettings({closePopupAfterSelectTab: true});
+            },
+        },
+        {
+            title: 'First sync, each has its own',
+            steps: [
+                'There is no cloud yet, each device has its own group and containers, both have Projects.',
+                'Sync home: the cloud has the data of home. Sync work: the group of home is created, the group of work is added to the cloud. Sync home: both groups are everywhere, there is no second Projects.',
+            ],
+            async prepare({home, work}) {
+                await addContainers(home);
+                await home.addGroup({title: 'Group of home', tabs: [MAIL_TAB, BANK_TAB, TASKS_TAB]});
+                await work.addContainer(PROJECTS);
+                await work.addGroup({title: 'Group of work', tabs: [TASKS_TAB, NEWS_TAB]});
+            },
+        },
+        {
+            title: 'Default group',
+            steps: [
+                'The settings of the default group at home: open tabs in Banking and reopen there the tabs of other containers. No group uses Banking.',
+                'Sync home: the cloud describes Banking. Sync work: Banking is created and set in the default group.',
+            ],
+            async prepare(scene) {
+                await prepareSynced(scene, {tabs: [MAIL_TAB]});
+
+                const {containers} = await scene.home.read();
+                const banking = Object.values(containers).find(({name}) => name === 'Banking');
+
+                await scene.home.updateDefaultGroup({newTabContainer: banking.cookieStoreId, ifDifferentContainerReOpen: true});
+            },
+        },
+    ]],
+    ['Cloud', [
+        {
+            title: 'No cloud',
+            steps: [
+                'Home has a group, there is no gist.',
+                '"Cloud → home": an error, nothing is created or changed.',
+                '"Sync" or "Home → cloud": the gist is created.',
+            ],
+            async prepare({home}) {
+                await addContainers(home);
+                await home.addGroup({title: 'Daily', tabs: [MAIL_TAB, TASKS_TAB]});
+            },
+        },
+        {
+            title: 'A key is missing',
+            steps: ['The list of the containers was deleted from the cloud by hand. Any sync: an error about incorrect data, neither the cloud nor the devices changed.'],
+            async prepare(scene) {
+                await prepareSynced(scene);
+                editCloud(scene, cloudData => delete cloudData.containers);
+            },
+        },
+        {
+            title: 'Old version',
+            steps: ['The data in the cloud has an old format (5.3) and lacks one setting. A sync of any device migrates it to the new format and uploads it at once.'],
+            async prepare(scene) {
+                await prepareSynced(scene);
+                editCloud(scene, cloudData => {
+                    cloudData.version = '5.3';
+                    delete cloudData.colorScheme;
+                });
+            },
+        },
+        {
+            title: 'New version',
+            steps: ['The data in the cloud is newer than the add-on. Any sync: a request to update the add-on, nothing changed.'],
+            async prepare(scene) {
+                await prepareSynced(scene);
+                editCloud(scene, cloudData => cloudData.version = '99.0');
+            },
+        },
+        {
+            title: 'Unknown key',
+            steps: ['The key myKey was added to the cloud by hand. Change something and sync: the key stays in the cloud and does not get to the devices.'],
+            async prepare(scene) {
+                await prepareSynced(scene);
+                editCloud(scene, cloudData => cloudData.myKey = 'моє');
+            },
+        },
+    ]],
+];
+
+// ── the interface
+
+const CONTAINER_COLORS = {gray: '#949297', yellow: '#db820e', orange: '#f4682c', red: '#ed566e', pink: '#db54bf', purple: '#b864ee', violet: '#9871ff', blue: '#5a87fd', cyan: '#10a4ca', green: '#11ae84'};
+const MAX_ROUNDS = 6;
+const ACTION_TITLES = {
+    addGroup: 'new group',
+    updateGroup: 'group setting',
+    updateDefaultGroup: 'default group setting',
+    removeGroup: 'group deleted',
+    restoreGroup: 'group undeleted',
+    toggleArchive: 'archive',
+    loadGroup: 'group loaded into the window',
+    unloadGroup: 'group unloaded from the window',
+    addTab: 'new tab',
+    removeTab: 'tab closed',
+    visitTab: 'tab visited',
+    moveTab: 'tab moved',
+    setTabContainer: 'tab reopened in another container',
+    setTabOpener: 'opener of the tab',
+    setTabFavIcon: 'icon of the tab',
+    setTabSubGroup: 'sub-group of the tab',
+    addContainer: 'new container',
+    updateContainer: 'container changed',
+    removeContainer: 'container deleted',
+    saveSettings: 'add-on setting',
+};
+
+async function startPage() {
+    const {createApp, computed, inject, provide, ref, shallowRef} = await import('vue');
+
+    const ContainerBadge = {
+        props: ['container'],
+        setup: props => ({
+            title: computed(() => nameContainer(props.container)),
+            style: computed(() => props.container.color && {'--container': CONTAINER_COLORS[props.container.color] ?? 'gray'}),
+        }),
+        template: `<span class="badge" :class="{colored: container.color}" :style="style" :title="title">{{ container.name }}<template v-if="container.icon"> · {{ container.icon }}</template></span>`,
+    };
+
+    const ContainerSelect = {
+        props: ['modelValue', 'containers', 'withTemporary'],
+        emits: ['update:modelValue'],
+        template: `
+            <select :value="modelValue ?? 'firefox-default'" @change="$emit('update:modelValue', $event.target.value)">
+                <option value="firefox-default">Default</option>
+                <option v-for="container in containers" :key="container.cookieStoreId" :value="container.cookieStoreId">{{ container.name }} · {{ container.icon }}</option>
+                <option v-if="withTemporary" value="${TEMPORARY_CONTAINER_ID}">temporary</option>
+            </select>`,
+    };
+
+    const TabRow = {
+        components: {ContainerBadge, ContainerSelect},
+        props: ['tab', 'group', 'containers', 'isEditable', 'isFirst', 'isLast'],
+        setup(props) {
+            const isOpen = ref(false);
+            const act = inject('act', null);
+
+            return {
+                act,
+                isOpen,
+                ICON,
+                openerTabs: computed(() => props.group.tabs.filter(tab => tab !== props.tab)),
+                subGroup: computed(() => props.group.subGroups?.find(({id}) => id === props.tab.subGroupId)),
+            };
+        },
+        template: `
+            <div class="tab">
+                <div class="row">
+                    <img v-if="tab.favIconUrl?.startsWith('data:')" :src="tab.favIconUrl" alt="">
+                    <div class="name" :class="{editable: isEditable}" :title="tab.url" @click="isOpen = isEditable && !isOpen">
+                        <div>{{ tab.title || tab.url }}</div>
+                        <div class="url">
+                            <ContainerBadge :container="tab.container"/>
+                            {{ tab.url }}
+                            <template v-if="tab.openerTitle"> · from "{{ tab.openerTitle }}"</template>
+                            <template v-if="subGroup"> · sub-group "{{ subGroup.title }}"</template>
+                        </div>
+                    </div>
+                    <template v-if="isEditable">
+                        <button title="Visit the tab: load it and use it for a minute" @click="act('visitTab', tab.id)">👁</button>
+                        <button title="Move up" :disabled="isFirst" @click="act('moveTab', tab.id, -1)">↑</button>
+                        <button title="Move down" :disabled="isLast" @click="act('moveTab', tab.id, 1)">↓</button>
+                        <button title="Close tab" @click="act('removeTab', tab.id)">✕</button>
+                    </template>
+                </div>
+                <div v-if="isOpen && isEditable" class="edit">
+                    <span>Address</span>
+                    <input :value="tab.url" title="Visit the tab and go to another address" @change="act('visitTab', tab.id, $event.target.value)">
+                    <span>Container</span>
+                    <ContainerSelect :model-value="tab.cookieStoreId" :containers="containers" with-temporary @update:model-value="act('setTabContainer', tab.id, $event)"/>
+                    <span>Opened from</span>
+                    <select :value="tab.openerTabId ?? ''" @change="act('setTabOpener', tab.id, Number($event.target.value))">
+                        <option value="" disabled>none</option>
+                        <option v-for="opener in openerTabs" :key="opener.id" :value="opener.id">{{ opener.title || opener.url }}</option>
+                    </select>
+                    <span>Sub-group</span>
+                    <select :value="tab.subGroupId ?? ''" :disabled="!group.isLoaded" :title="group.isLoaded ? '' : 'Load the group into the window first'" @change="act('setTabSubGroup', tab.id, $event.target.value)">
+                        <option value="">none</option>
+                        <option v-for="{id, title} in group.subGroups" :key="id" :value="id">{{ title }}</option>
+                        <option value="new">new</option>
+                    </select>
+                    <span>Icon</span>
+                    <div><button :disabled="tab.status === 'complete' && !tab.discarded" title="The add-on keeps this icon until the tab is loaded" @click="act('setTabFavIcon', tab.id, ICON)">Set</button></div>
+                </div>
+            </div>`,
+    };
+
+    const GroupCard = {
+        components: {ContainerBadge, ContainerSelect, TabRow},
+        props: ['group', 'view', 'containers'],
+        setup(props) {
+            const act = inject('act', null);
+            const newTab = ref({url: 'https://new.example/', cookieStoreId: 'firefox-default'});
+
+            function toggleExcluded(cookieStoreId) {
+                const excludedSet = new Set(props.group.excludeContainersForReOpen);
+
+                if (!excludedSet.delete(cookieStoreId)) {
+                    excludedSet.add(cookieStoreId);
+                }
+
+                act('updateGroup', props.group.id, {excludeContainersForReOpen: Array.from(excludedSet)});
+            }
+
+            return {act, newTab, toggleExcluded};
+        },
+        template: `
+            <section v-if="group.isStub" class="group archived dim">A stub: the devices have the group, but it is not uploaded to the cloud<br>{{ group.id }}</section>
+
+            <section v-else-if="view.isCloud" class="group" :class="{archived: group.isArchive}">
+                <header><b>{{ group.title }}</b><span v-if="group.isArchive" class="dim">archived</span></header>
+                <div class="options">
+                    <div>Open tabs in: <ContainerBadge :container="view.containerOf(group.newTabContainer)"/></div>
+                    <div v-if="group.ifDifferentContainerReOpen">
+                        Reopen tabs of other containers in it<template v-if="group.excludeContainersForReOpen.length">, excluding:
+                        <ContainerBadge v-for="id in group.excludeContainersForReOpen" :key="id" :container="view.containerOf(id)"/></template>
+                    </div>
+                </div>
+                <TabRow v-for="(tab, index) in group.tabs" :key="index" :tab="tab" :group="group"/>
+            </section>
+
+            <section v-else class="group" :class="{archived: group.isArchive}">
+                <header>
+                    <input :value="group.title" title="Group name" @change="act('updateGroup', group.id, {title: $event.target.value})">
+                    <button v-if="!group.isArchive" @click="act(group.isLoaded ? 'unloadGroup' : 'loadGroup', group.id)">{{ group.isLoaded ? 'Unload' : 'Load' }}</button>
+                    <button @click="act('toggleArchive', group.id)">{{ group.isArchive ? 'Unarchive' : 'Archive' }}</button>
+                    <button title="Delete group" @click="act('removeGroup', group.id)">✕</button>
+                </header>
+                <div class="options">
+                    <label>Open tabs in: <ContainerSelect :model-value="group.newTabContainer" :containers="containers" with-temporary @update:model-value="act('updateGroup', group.id, {newTabContainer: $event})"/></label>
+                    <label><input type="checkbox" :checked="group.ifDifferentContainerReOpen" @change="act('updateGroup', group.id, {ifDifferentContainerReOpen: $event.target.checked})">Reopen tabs of other containers in it</label>
+                    <div v-if="group.ifDifferentContainerReOpen" class="checks">
+                        Excluding:
+                        <label v-for="container in [{cookieStoreId: 'firefox-default', name: 'Default'}, ...containers]" :key="container.cookieStoreId">
+                            <input type="checkbox" :checked="group.excludeContainersForReOpen.includes(container.cookieStoreId)" @change="toggleExcluded(container.cookieStoreId)">{{ container.name }}
+                        </label>
+                    </div>
+                    <label><input type="checkbox" :checked="group.uploadToCloud" @change="act('updateGroup', group.id, {uploadToCloud: $event.target.checked})">Upload to the cloud</label>
+                </div>
+                <TabRow v-for="(tab, index) in group.tabs" :key="tab.id ?? index" :tab="tab" :group="group" :containers="containers"
+                    :is-editable="!group.isArchive" :is-first="index === 0" :is-last="index === group.tabs.length - 1"/>
+                <form v-if="!group.isArchive" class="line" @submit.prevent="act('addTab', group.id, newTab)">
+                    <input v-model="newTab.url" title="Address of the new tab">
+                    <ContainerSelect v-model="newTab.cookieStoreId" :containers="containers" with-temporary/>
+                    <button>+ Tab</button>
+                </form>
+            </section>`,
+    };
+
+    const DevicePanel = {
+        components: {GroupCard, ContainerSelect},
+        props: ['title', 'state', 'actOnDevice'],
+        setup(props) {
+            const act = (...args) => props.actOnDevice(...args);
+
+            provide('act', act);
+
+            return {
+                act,
+                newContainer: ref({name: 'Shopping', icon: 'cart', color: 'pink'}),
+                // the add-on itself creates the temporary containers, they cannot be chosen
+                containers: computed(() => Object.values(props.state.data.containers).filter(({cookieStoreId, name}) => !name.endsWith(cookieStoreId.split('-').at(-1)))),
+            };
+        },
+        template: `
+            <section class="panel">
+                <header><h2>{{ title }}</h2><span class="dim">tabs: {{ state.view.groups.reduce((count, group) => count + group.tabs.length, 0) }}</span></header>
+
+                <details>
+                    <summary>Add-on settings</summary>
+                    <div class="options">
+                        <label><input type="checkbox" :checked="state.data.settings.syncTabFavIcons" @change="act('saveSettings', {syncTabFavIcons: $event.target.checked})">Sync tab icons (a setting of this device only)</label>
+                        <label><input type="checkbox" :checked="state.data.settings.closePopupAfterSelectTab" @change="act('saveSettings', {closePopupAfterSelectTab: $event.target.checked})">Close the popup window after selecting a tab</label>
+                        <label>Theme:
+                            <select :value="state.data.settings.colorScheme" @change="act('saveSettings', {colorScheme: $event.target.value})">
+                                <option>auto</option><option>light</option><option>dark</option>
+                            </select>
+                        </label>
+                        <label>Prefix of the temporary container title: <input :value="state.data.settings.temporaryContainerTitle" @change="act('saveSettings', {temporaryContainerTitle: $event.target.value})"></label>
+                        <label>Default group: open tabs in: <ContainerSelect :model-value="state.data.settings.defaultGroupProps.newTabContainer" :containers="containers" with-temporary @update:model-value="act('updateDefaultGroup', {newTabContainer: $event})"/></label>
+                        <label><input type="checkbox" :checked="state.data.settings.defaultGroupProps.ifDifferentContainerReOpen" @change="act('updateDefaultGroup', {ifDifferentContainerReOpen: $event.target.checked})">Default group: reopen tabs of other containers in it</label>
+                        <label><input type="checkbox" :checked="state.data.settings.defaultGroupProps.uploadToCloud ?? true" @change="act('updateDefaultGroup', {uploadToCloud: $event.target.checked})">Default group: upload to the cloud</label>
+                    </div>
+                </details>
+
+                <details>
+                    <summary>Containers: {{ containers.length }}</summary>
+                    <div v-for="container in containers" :key="container.cookieStoreId" class="line">
+                        <input :value="container.name" @change="act('updateContainer', container.cookieStoreId, {name: $event.target.value})">
+                        <select :value="container.icon" @change="act('updateContainer', container.cookieStoreId, {icon: $event.target.value})"><option v-for="icon in state.data.supportedIcons">{{ icon }}</option></select>
+                        <select :value="container.color" @change="act('updateContainer', container.cookieStoreId, {color: $event.target.value})"><option v-for="color in state.data.supportedColors">{{ color }}</option></select>
+                        <button title="Delete container" @click="act('removeContainer', container.cookieStoreId)">✕</button>
+                    </div>
+                    <form class="line" @submit.prevent="act('addContainer', newContainer)">
+                        <input v-model="newContainer.name" required>
+                        <select v-model="newContainer.icon"><option v-for="icon in state.data.supportedIcons">{{ icon }}</option></select>
+                        <select v-model="newContainer.color"><option v-for="color in state.data.supportedColors">{{ color }}</option></select>
+                        <button>+</button>
+                    </form>
+                </details>
+
+                <GroupCard v-for="group in state.view.groups" :key="group.id" :group="group" :view="state.view" :containers="containers"/>
+
+                <div class="line">
+                    <button @click="act('addGroup', {title: 'New group', isLoaded: false})">+ Group</button>
+                    <button v-for="group in state.data.removedGroups" :key="group.id" @click="act('restoreGroup', group.id)">Undelete "{{ group.title }}"</button>
+                </div>
+            </section>`,
+    };
+
+    const CloudPanel = {
+        components: {GroupCard, ContainerBadge},
+        props: ['cloud', 'write', 'remove'],
+        setup(props) {
+            const draft = ref(null);
+
+            return {
+                text: computed({
+                    get: () => draft.value ?? props.cloud.text,
+                    set: value => draft.value = value,
+                }),
+                save() {
+                    props.write(draft.value ?? props.cloud.text);
+                    draft.value = null;
+                },
+            };
+        },
+        template: `
+            <section class="panel">
+                <header><h2>Cloud</h2><span class="dim">{{ cloud.view ? 'revision ' + cloud.revision : 'no gist' }}</span></header>
+                <p v-if="cloud.view?.error" class="bad">{{ cloud.view.error }}</p>
+                <template v-else-if="cloud.view">
+                    <div class="checks"><ContainerBadge v-for="container in cloud.view.containers" :key="container.cookieStoreId" :container="container"/></div>
+                    <GroupCard v-for="group in cloud.view.groups" :key="group.id" :group="group" :view="cloud.view"/>
+                </template>
+                <details v-if="cloud.view" style="margin-top: 8px">
+                    <summary>The data, can be edited by hand</summary>
+                    <textarea v-model="text" spellcheck="false"></textarea>
+                    <div class="line"><button @click="save">Write to the cloud</button><button @click="remove">Delete gist</button></div>
+                </details>
+            </section>`,
+    };
+
+    const App = {
+        components: {DevicePanel, CloudPanel},
+        setup() {
+            let scene;
+            let journalId = 0;
+
+            const isBusy = ref(true);
+            const currentPreset = shallowRef(null);
+            const states = shallowRef(null); // {home, work, cloud}
+            const journal = shallowRef([]);
+
+            async function readStates() {
+                const readDevice = async device => {
+                    const data = await device.read();
+
+                    return {data, view: createView(data, false)};
+                };
+
+                const formattedText = () => {
+                    try {
+                        return JSON.stringify(JSON.parse(scene.gist.content), null, 2);
+                    } catch {
+                        return scene.gist.content;
+                    }
+                };
+
+                return {
+                    home: await readDevice(scene.home),
+                    work: await readDevice(scene.work),
+                    cloud: {view: createCloudView(scene.gist), text: formattedText(), revision: scene.gist.revision},
+                };
+            }
+
+            // does an action and writes to the journal what it changed. Returns whether anything changed
+            async function record(title, func) {
+                const before = states.value;
+                const lines = [];
+                let details = '';
+                let isFailed = false;
+
+                try {
+                    details = await func() ?? '';
+                } catch (error) {
+                    console.error(error);
+                    isFailed = true;
+                    details = error.message;
+                }
+
+                const after = await readStates();
+
+                states.value = after;
+
+                for (const name of DEVICE_NAMES) {
+                    const newTroubles = after[name].data.troubles.slice(before[name].data.troubles.length);
+
+                    lines.push(...describeChanges(before[name].view, after[name].view).map(text => ({place: DEVICE_TITLES[name], text})));
+                    lines.push(...newTroubles.map(text => ({place: DEVICE_TITLES[name], text, isBad: true})));
+                }
+
+                const isUploaded = after.cloud.revision !== before.cloud.revision;
+                const cloudLines = describeChanges(before.cloud.view, after.cloud.view);
+
+                if (isUploaded && !cloudLines.length) {
+                    cloudLines.push('written, no visible differences');
+                }
+
+                lines.push(...cloudLines.map(text => ({place: 'Cloud', text})));
+
+                journal.value = [{id: journalId++, title, details, isFailed, isUploaded, lines}, ...journal.value];
+
+                return lines.length > 0;
+            }
+
+            async function whileBusy(func) {
+                isBusy.value = true;
+
+                try {
+                    await func();
+                } finally {
+                    isBusy.value = false;
+                }
+            }
+
+            function syncDevice(name, trustName) {
+                const titles = {
+                    TRUST_LOCAL: `${DEVICE_TITLES[name]} → cloud`,
+                    TRUST_CLOUD: `Cloud → ${DEVICE_TITLES[name].toLowerCase()}`,
+                };
+
+                return record(titles[trustName] ?? `Sync ${DEVICE_TITLES[name].toLowerCase()}`, async () => {
+                    const {ok, error, sourceOfTruth} = await scene[name].sync(trustName);
+
+                    if (!ok) {
+                        throw new Error(`the sync failed: ${error}`);
+                    }
+
+                    return sourceOfTruth === 'trust-local' ? 'trusted local data' : 'trusted cloud data';
+                });
+            }
+
+            const sync = (name, trustName) => whileBusy(() => syncDevice(name, trustName));
+
+            // the devices sync in turn until a whole round changes nothing
+            const syncUntilQuiet = () => whileBusy(async () => {
+                for (let round = 1; round <= MAX_ROUNDS; round++) {
+                    const isHomeChanged = await syncDevice('home');
+                    const isWorkChanged = await syncDevice('work');
+
+                    if (!isHomeChanged && !isWorkChanged) {
+                        await record('Sync both', () => round === 1 ? 'everything was synced already' : `done, rounds with changes: ${round - 1}`);
+                        return;
+                    }
+                }
+
+                await record('Sync both', () => {
+                    throw new Error(`not done in ${MAX_ROUNDS} rounds: every round still brings changes or errors`);
+                });
+            });
+
+            const loadPreset = preset => whileBusy(async () => {
+                currentPreset.value = preset;
+                states.value = null;
+                scene = await createScene();
+
+                let prepareError;
+
+                await preset.prepare(scene).catch(error => prepareError = error);
+
+                states.value = await readStates();
+                journal.value = [];
+
+                if (prepareError) {
+                    await record('Preparation of the preset', () => {
+                        throw prepareError;
+                    });
+                }
+            });
+
+            const actOnDevice = Object.fromEntries(DEVICE_NAMES.map(name => [name, (actionName, ...args) => whileBusy(async () => {
+                await record(`${DEVICE_TITLES[name]}: ${ACTION_TITLES[actionName]}`, async () => {
+                    await scene[name][actionName](...JSON.parse(JSON.stringify(args)));
+                });
+            })]));
+
+            const [, [firstPreset]] = PRESET_SECTIONS[0];
+
+            loadPreset(firstPreset);
+
+            return {
+                PRESET_SECTIONS, isBusy, currentPreset, states, journal, loadPreset, sync, syncUntilQuiet, actOnDevice,
+                writeCloud: text => whileBusy(() => record('Cloud: edited by hand', () => scene.gist.write(text))),
+                removeCloud: () => whileBusy(() => record('Cloud: gist deleted', () => scene.gist.remove())),
+            };
+        },
+        template: `
+            <fieldset :disabled="isBusy">
+                <div class="presets">
+                    <template v-for="[sectionTitle, presets] in PRESET_SECTIONS" :key="sectionTitle">
+                        <span class="dim">{{ sectionTitle }}</span>
+                        <div><button v-for="preset in presets" :key="preset.title" :class="{current: preset === currentPreset}" @click="loadPreset(preset)">{{ preset.title }}</button></div>
+                    </template>
+                </div>
+
+                <div v-if="currentPreset" class="hint"><b>{{ currentPreset.title }}</b><ol><li v-for="step in currentPreset.steps">{{ step }}</li></ol></div>
+
+                <p v-if="states" class="line">
+                    <button title="Home and work sync in turn until nothing changes" @click="syncUntilQuiet">Sync both</button>
+                    <button title="Fill the devices and the cloud anew" @click="loadPreset(currentPreset)">Restart preset</button>
+                </p>
+
+                <p v-if="!states" class="dim">Starting two browsers with the add-on…</p>
+
+                <template v-else>
+                    <div class="scene">
+                        <DevicePanel title="Home" :state="states.home" :act-on-device="actOnDevice.home"/>
+                        <div class="arrows">
+                            <button title="Home → cloud: sync and trust local data" @click="sync('home', 'TRUST_LOCAL')">→</button>
+                            <button title="Cloud → home: sync and trust cloud data" @click="sync('home', 'TRUST_CLOUD')">←</button>
+                            <button class="sync" title="Sync home: the add-on decides which data to trust" @click="sync('home')">Sync</button>
+                        </div>
+                        <CloudPanel :cloud="states.cloud" :write="writeCloud" :remove="removeCloud"/>
+                        <div class="arrows">
+                            <button title="Work → cloud: sync and trust local data" @click="sync('work', 'TRUST_LOCAL')">←</button>
+                            <button title="Cloud → work: sync and trust cloud data" @click="sync('work', 'TRUST_CLOUD')">→</button>
+                            <button class="sync" title="Sync work: the add-on decides which data to trust" @click="sync('work')">Sync</button>
+                        </div>
+                        <DevicePanel title="Work" :state="states.work" :act-on-device="actOnDevice.work"/>
+                    </div>
+
+                    <section class="journal">
+                        <h2>Journal</h2>
+                        <article v-for="entry in journal" :key="entry.id">
+                            <b>{{ entry.title }}</b>
+                            <span v-if="entry.details" :class="entry.isFailed ? 'bad' : 'dim'"> · {{ entry.details }}</span>
+                            <span v-if="entry.isUploaded" class="good"> · uploaded to the cloud</span>
+                            <span v-if="!entry.lines.length" class="dim"> · nothing changed</span>
+                            <ul v-else><li v-for="line in entry.lines" :class="{bad: line.isBad}"><span class="dim">{{ line.place }}:</span> {{ line.text }}</li></ul>
+                        </article>
+                    </section>
+                </template>
+            </fieldset>`,
+    };
+
+    createApp(App).mount('#app');
+}
+
+// ───────────────────────────────────────────────────── the start ─────────────────────────────────────────────────────
+
+const deviceName = new URLSearchParams(location.search).get('device');
+
+if (deviceName) {
+    await startDevice(deviceName);
+} else {
+    await startPage();
+}
+</script>
+</body>
+</html>

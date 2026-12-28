@@ -164,14 +164,20 @@ export function isSkippedTracking(tab) {
 // (docs/BEHAVIOR-CREATE-TABS.md §23): the request handler waits for the group decision here
 const pendingOnCreatedById = new Map();
 
+// fresh tabs: opened by the browser, no page of the web loaded yet (docs/DESIGN-GROUPS.md §9)
+const markedFreshIds = new Set;
+
 async function onCreated(tab) {
     const tabId = tab.id;
     const {promise, resolve} = Promise.withResolvers();
 
     pendingOnCreatedById.set(tabId, promise);
 
+    // ahead of the wait of processCreated (docs/DESIGN-EVENTS.md §1)
+    const sessionGroupPromise = markFreshAndLoadGroup(tab);
+
     try {
-        await processCreated(tab);
+        await processCreated(tab, sessionGroupPromise);
     } catch (error) {
         logger.error('onCreated failed for tab:', tabId, error);
     } finally {
@@ -184,10 +190,39 @@ export function waitOnCreated(tabId) {
     return pendingOnCreatedById.get(tabId) ?? Promise.resolve();
 }
 
-async function processCreated(tab) {
+// returns the read of the session group of the tab it marked, nothing otherwise (docs/DESIGN-GROUPS.md §9)
+function markFreshAndLoadGroup(tab) {
+    const isFreshTab = mainStorage.inited
+        && tab.openerTabId === undefined
+        && Containers.isDefault(tab.cookieStoreId)
+        && !isWebPageUrl(tab.url)
+        && !isPinned(tab);
+
+    if (isFreshTab) {
+        markedFreshIds.add(tab.id);
+
+        return Cache.loadTabGroup(tab.id)
+            .catch(logger.catchSilent("markFreshAndLoadGroup can't load group"));
+    }
+}
+
+export function isFresh(tab) {
+    return markedFreshIds.has(extractId(tab));
+}
+
+async function processCreated(tab, sessionGroupPromise) {
     await Utils.wait(50);
 
     const skipCreated = skip.created.delete(tab.id);
+
+    // not fresh: created by the add-on, or came back with its group (docs/DESIGN-GROUPS.md §9)
+    {
+        const sessionGroupId = await sessionGroupPromise;
+
+        if (skipCreated || sessionGroupId) {
+            markedFreshIds.delete(tab.id);
+        }
+    }
 
     if (skip.removed.has(tab.id)) {
         logger.log(onCreated, '🛑 skip removed tab:', tab.id);
@@ -269,6 +304,11 @@ async function processPendingRealUrls(tabId, changeInfo) {
 }
 
 async function onUpdated(tabId, changeInfo, tab) {
+    // ahead of every skip (docs/DESIGN-GROUPS.md §9)
+    if (isWebPageUrl(tab.url)) {
+        markedFreshIds.delete(tabId);
+    }
+
     if (skip.removed.has(tab.id)) {
         logger.log(onUpdated, '🛑 skip removed tab:', tab.id);
         return;
@@ -414,6 +454,8 @@ async function onUpdated(tabId, changeInfo, tab) {
 }
 
 function onRemoved(tabId, {isWindowClosing, windowId}) {
+    markedFreshIds.delete(tabId);
+
     const silent = skip.removed.has(tabId);
 
     skip.removed.add(tabId); // BUG https://bugzilla.mozilla.org/show_bug.cgi?id=1396758
@@ -560,7 +602,7 @@ async function onAttached(tabId, {newWindowId}) { // called when tabs.move()
 }
 
 // methods
-export async function create({url, active, pinned, title, index, windowId, openerTabId, cookieStoreId, newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen, groupId, subGroupId, favIconUrl, thumbnail}, params = {}) {
+export async function create({url, active, pinned, title, index, windowId, openerTabId, cookieStoreId, asNew, newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen, groupId, subGroupId, favIconUrl, thumbnail}, params = {}) {
     const schema = tabsActionSchema.get('create');
     const skipTrackingCreated = params.skipTrackingCreated ?? schema.skipTrackingCreated ?? false;
     const allowDiscarded = params.allowDiscarded ?? true;
@@ -611,42 +653,53 @@ export async function create({url, active, pinned, title, index, windowId, opene
 
     tab.cookieStoreId = cookieStoreId || Constants.DEFAULT_COOKIE_STORE_ID;
 
-    tab.cookieStoreId = getContainerToOpenIn(tab, {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen});
+    // a tab that carries no keys of a group is a tab of a clean one (docs/DESIGN-GROUPS.md §9)
+    const group = newTabContainer
+        ? {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen}
+        : Constants.NEW_GROUP;
+
+    // a new tab of a group gets its container first
+    if (asNew) {
+        tab.cookieStoreId = getCookieStoreIdForNew({cookieStoreId: tab.cookieStoreId}, group);
+    }
+
+    // then every tab is asked the question of an existing one
+    tab.cookieStoreId = getCookieStoreIdForExisting({url, cookieStoreId: tab.cookieStoreId}, group, {temporaryIfGone: true});
 
     if (tab.cookieStoreId === Constants.TEMPORARY_CONTAINER) {
         tab.cookieStoreId = (await Containers.createTemporary()).cookieStoreId;
     }
 
-    const newTab = await browser.tabs.create(tab);
+    const createdTab = await browser.tabs.create(tab);
 
     if (skipTrackingCreated) {
-        skip.created.add(newTab.id);
+        skip.created.add(createdTab.id);
     }
 
-    browserTabToAddon(newTab);
+    browserTabToAddon(createdTab);
 
     if (realUrl) {
-        pendingRealUrls.set(newTab.id, realUrl);
-        self.setTimeout(() => pendingRealUrls.delete(newTab.id), 30_000);
+        pendingRealUrls.set(createdTab.id, realUrl);
+        self.setTimeout(() => pendingRealUrls.delete(createdTab.id), 30_000);
     }
 
     // the tab is born on about:blank (docs/BEHAVIOR-CREATE-TABS.md §12)
     if (createUrl) {
-        Cache.setTabRequestedUrl(newTab.id, urlToAddon(url));
+        Cache.setTabRequestedUrl(createdTab.id, urlToAddon(url));
     }
 
-    fillEmptyUrl(newTab);
+    fillEmptyUrl(createdTab);
 
-    await Cache.setTabSession(newTab, {groupId, subGroupId, favIconUrl, thumbnail});
+    await Cache.setTabSession(createdTab, {groupId, subGroupId, favIconUrl, thumbnail});
 
     if (skipTrackingCreated) {
-        updatedBatch.add(newTab.id, updatedKey(groupId, newTab.windowId));
-        logger.log('created', newTab.id);
+        updatedBatch.add(createdTab.id, updatedKey(groupId, createdTab.windowId));
+        logger.log('created', createdTab.id);
     } else {
-        logger.log('created', newTab);
+        logger.log('created', createdTab);
     }
 
-    return newTab;
+    return createdTab;
 }
 
 // built as a string: searchParams.set drops the key of an address over the limit (docs/BEHAVIOR-CREATE-TABS.md §54)
@@ -695,7 +748,7 @@ function prepareUrlForCreate(url) {
 }
 
 /*
-tabsToCreate - the tabs to create; with createMissing - a mixed list, where only the tabs marked "new: true" are created, the rest are alive already and are kept as they are, an empty slot stays empty; a created tab of an unloaded group goes into the window of the kept tabs of its group - the group stays one block (docs/DESIGN-GROUPS.md §2)
+tabsToCreate - the tabs to create; with createMissing - a mixed list, where only the tabs marked "missing: true" are created, the rest are alive already and are kept as they are, an empty slot stays empty; a created tab of an unloaded group goes into the window of the kept tabs of its group - the group stays one block (docs/DESIGN-GROUPS.md §2)
 startIndex - the index of the first created tab in its window, the rest follow it; without it the tabs are appended at the end of the window
 createMissing - see tabsToCreate
 hideUnloaded - true: the created tabs of an unloaded group are hidden plain, past the group's options. false: the caller hides them itself, after its own sort (Groups.settleTabs)
@@ -712,18 +765,18 @@ export async function createMultiple(tabsToCreate, params = {}) {
         throw logger.error('tabs must be an array');
     }
 
-    const newTabs = createMissing ? tabsToCreate.filter(tab => tab?.new) : tabsToCreate;
+    const missingTabs = createMissing ? tabsToCreate.filter(tab => tab?.missing) : tabsToCreate;
 
-    using log = logger.start(createMultiple, 'count:', newTabs.length, {
+    using log = logger.start(createMultiple, 'count:', missingTabs.length, {
         startIndex,
         createMissing,
         hideUnloaded,
     });
 
-    if (!newTabs.length) {
+    if (!missingTabs.length) {
         log.log('no tabs to create');
 
-        const aligned = tabsToCreate.map(tab => tab?.new ? undefined : tab);
+        const aligned = tabsToCreate.map(tab => tab?.missing ? undefined : tab);
 
         return {created: [], live: aligned.filter(Boolean), aligned};
     }
@@ -738,13 +791,13 @@ export async function createMultiple(tabsToCreate, params = {}) {
 
         if (createMissing) {
             for (const tab of tabsToCreate) {
-                if (tab && !tab.new) {
+                if (tab && !tab.missing) {
                     keptWindowIdByGroup.getOrInsert(tab.groupId, tab.windowId);
                 }
             }
         }
 
-        for (const [index, tab] of newTabs.entries()) {
+        for (const [index, tab] of missingTabs.entries()) {
             // the window is resolved first and for EVERY tab - a pinned one skips only the index arithmetic
             const windowId = Cache.getWindowId(tab.groupId) || keptWindowIdByGroup.get(tab.groupId) || tab.windowId
                 || (fallbackWindowId ??= await Windows.getFirstNormalWindowId());
@@ -772,7 +825,7 @@ export async function createMultiple(tabsToCreate, params = {}) {
     }
 
     // the openers are applied afterwards by applyOpeners (docs/BEHAVIOR-OPENER.md §3): a saved opener may not exist yet
-    let created = await Promise.all(newTabs.map(async (tab, index) => {
+    let created = await Promise.all(missingTabs.map(async (tab, index) => {
         try {
             return await create({
                 ...tab,
@@ -798,7 +851,7 @@ export async function createMultiple(tabsToCreate, params = {}) {
     }
 
     for (const [index, tab] of created.entries()) {
-        if (newTabs[index].active === true && tab && !tab.active) {
+        if (missingTabs[index].active === true && tab && !tab.active) {
             await setActive(tab.id);
         }
     }
@@ -811,7 +864,7 @@ export async function createMultiple(tabsToCreate, params = {}) {
     let next = 0;
 
     const aligned = createMissing
-        ? tabsToCreate.map(tab => tab?.new ? created[next++] : tab)
+        ? tabsToCreate.map(tab => tab?.missing ? created[next++] : tab)
         : created;
 
     return {
@@ -1013,11 +1066,11 @@ export async function recreate(tabs, buildTabFunc) {
     await hide(copiesToHide);
     await remove([...copyByOldId.keys()]);
 
-    const newTabs = tabs.map(tab => copyByOldId.get(extractId(tab)));
+    const recreatedTabs = tabs.map(tab => copyByOldId.get(extractId(tab)));
 
-    log.log('new tabs:', newTabs.map(tab => tab?.id ?? null));
+    log.log('recreated tabs:', recreatedTabs.map(tab => tab?.id ?? null));
 
-    return newTabs;
+    return recreatedTabs;
 }
 
 export async function createUrlOnce(url) {
@@ -1196,14 +1249,27 @@ export async function createTempActiveTab(windowId, createPinnedTab = true, newT
         }
         // no not return USER pinned tab, because it shouldn't be removed as a temp tab
     } else {
-        const tempTab = await create({
-            url: createPinnedTab ? (newTabUrl || 'about:blank') : (newTabUrl || 'about:newtab'),
+        const tab = {
             pinned: createPinnedTab,
             active: true,
             index: 0, // never joins a span there (docs/BEHAVIOR-TABGROUPS.md §7, R7.12/R7.13)
-            windowId: windowId,
-            groupId: createPinnedTab ? undefined : Cache.getWindowGroup(windowId),
-        });
+            windowId,
+        };
+
+        if (createPinnedTab) {
+            tab.url = newTabUrl || 'about:blank';
+        } else {
+            tab.url = newTabUrl || 'about:newtab';
+
+            // a tab of the group of its window (docs/DESIGN-GROUPS.md §9)
+            const {group} = await Groups.load(Cache.getWindowGroup(windowId));
+
+            if (group) {
+                assignGroupKeysForNew(tab, group);
+            }
+        }
+
+        const tempTab = await create(tab);
 
         log.log('created temp tab', tempTab);
         return tempTab;
@@ -1219,14 +1285,13 @@ export async function add(groupId, cookieStoreId, url, title) {
 
     const {group} = await Groups.load(groupId, !windowId);
 
-    const tab = await create({
+    const tab = await create(assignGroupKeysForNew({
         url,
         title,
-        cookieStoreId,
         index: windowId ? null : await getNewTabIndex(group.tabs),
         windowId: windowId || group.tabs[0]?.windowId,
-        ...Groups.getNewTabParams(group),
-    });
+        cookieStoreId,
+    }, group));
 
     if (!windowId) {
         await Groups.hideTabs(group, [tab]);
@@ -1294,6 +1359,7 @@ export async function move(tabIds, groupId, params = {}) {
 
     const auto = params.auto ?? false;
     const newTabIndex = params.newTabIndex ?? null;
+    const freshTabIds = params.freshTabIds ?? new Set;
 
     using log = logger.start(move, {tabIds, groupId, params});
 
@@ -1374,7 +1440,7 @@ export async function move(tabIds, groupId, params = {}) {
                 ? null
                 : await SubGroups.snapshotMembership(tabs, groups, groupId);
 
-            tabs = await recreateTabsForContainer(tabs, group, activeTabs, membershipSnapshot, skippedTabs, log);
+            tabs = await recreateTabsForContainer(tabs, group, freshTabIds, activeTabs, membershipSnapshot, skippedTabs, log);
         }
 
         if (tabs.length) {
@@ -1483,10 +1549,10 @@ function resolveDestSubGroupId(group, groupWindowId, tabs, newTabIndex) {
     }
 }
 
-async function recreateTabsForContainer(tabs, group, activeTabs, membershipSnapshot, skippedTabs, log) {
-    const containerParams = Groups.getContainerParams(group);
-    const containerOf = new Map(tabs.map(tab => [tab.id, getNewTabContainer(tab, containerParams)]));
-    const tabsToRecreate = tabs.filter(tab => tab.cookieStoreId !== containerOf.get(tab.id));
+// a tab that may not stay in its container is opened anew in the one of the group (docs/DESIGN-GROUPS.md §9)
+async function recreateTabsForContainer(tabs, group, freshTabIds, activeTabs, membershipSnapshot, skippedTabs, log) {
+    const cookieStoreIdByTabId = new Map(tabs.map(tab => [tab.id, getCookieStoreIdForReopen(tab, group, freshTabIds.has(tab.id))]));
+    const tabsToRecreate = tabs.filter(tab => tab.cookieStoreId !== cookieStoreIdByTabId.get(tab.id));
 
     if (!tabsToRecreate.length) {
         activeTabs.push(...tabs.filter(tab => tab.active));
@@ -1495,20 +1561,20 @@ async function recreateTabsForContainer(tabs, group, activeTabs, membershipSnaps
 
     log.log('recreating tabs for new containers, count:', tabsToRecreate.length);
 
-    const newTabs = await recreate(tabsToRecreate, tab => ({
+    const recreatedTabs = await recreate(tabsToRecreate, tab => ({
         ...tab,
-        cookieStoreId: containerOf.get(tab.id),
+        cookieStoreId: cookieStoreIdByTabId.get(tab.id),
         groupId: undefined,
         subGroupId: undefined,
         active: false,
     }));
 
-    skipTrackingTabs(newTabs.filter(Boolean), skippedTabs);
+    skipTrackingTabs(recreatedTabs.filter(Boolean), skippedTabs);
 
-    const newTabByOldId = new Map(tabsToRecreate.map((tab, index) => [tab.id, newTabs[index]]));
+    const recreatedByOldId = new Map(tabsToRecreate.map((tab, index) => [tab.id, recreatedTabs[index]]));
 
     return tabs.flatMap(tab => {
-        if (!newTabByOldId.has(tab.id)) {
+        if (!recreatedByOldId.has(tab.id)) {
             if (tab.active) {
                 activeTabs.push(tab);
             }
@@ -1516,24 +1582,24 @@ async function recreateTabsForContainer(tabs, group, activeTabs, membershipSnaps
             return [tab];
         }
 
-        const newTab = newTabByOldId.get(tab.id);
+        const recreatedTab = recreatedByOldId.get(tab.id);
 
-        if (!newTab) {
+        if (!recreatedTab) {
             continueTrackingTabs([tab], skippedTabs);
             log.log('cant move tab, the copy was not created', tab.id);
             return [];
         }
 
         if (membershipSnapshot?.has(tab.id)) {
-            membershipSnapshot.set(newTab.id, membershipSnapshot.get(tab.id));
+            membershipSnapshot.set(recreatedTab.id, membershipSnapshot.get(tab.id));
             membershipSnapshot.delete(tab.id);
         }
 
         if (tab.active) {
-            activeTabs.push({...newTab, active: true});
+            activeTabs.push({...recreatedTab, active: true});
         }
 
-        return [newTab];
+        return [recreatedTab];
     });
 }
 
@@ -1587,6 +1653,31 @@ export async function moveNative(tabs, moveProperties = {}, params = {}) {
     const tabsBeforeMoveMap = new Map(tabs.map(tab => [tab.id, tab]));
 
     tabs = await tabsAction({action: 'move', ...params}, tabs, moveProperties);
+
+    // the answer leaves out the only tab of a window, which stands where it was asked to (docs/BEHAVIOR-MOVE-TABS.md §11)
+    if (tabs.length !== tabsBeforeMoveMap.size) {
+        const movedTabsById = new Map(tabs.map(tab => [tab.id, tab]));
+        const arrivedTabs = tabs.filter(tab => tab.windowId !== tabsBeforeMoveMap.get(tab.id).windowId);
+        const arrivedIds = new Set(arrivedTabs.map(extractId));
+
+        tabs = [];
+
+        for (const tabBeforeMove of tabsBeforeMoveMap.values()) {
+            const movedTab = movedTabsById.get(tabBeforeMove.id);
+            const targetWindowId = moveProperties.windowId ?? tabBeforeMove.windowId;
+
+            if (movedTab) {
+                tabs.push(movedTab);
+            } else if (targetWindowId === tabBeforeMove.windowId) {
+                const windowTabs = await browser.tabs.query({windowId: tabBeforeMove.windowId});
+                const isOnlyTab = windowTabs.every(tab => tab.id === tabBeforeMove.id || arrivedIds.has(tab.id));
+
+                if (isOnlyTab) {
+                    tabs.push(tabBeforeMove);
+                }
+            }
+        }
+    }
 
     /* a cross-window move erases the opener even when it moved along - restore it manually;
     the browser is the judge: an opener that is in the tab's new window is accepted, one
@@ -2060,30 +2151,160 @@ export function prepareForSaveTab(
     return tab;
 }
 
-export function getNewTabContainer(
-        {cookieStoreId},
-        {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen = []}
-    ) {
-    const {cookieStoreId: groupCookieStoreId} = Containers.get(newTabContainer, Groups.DEFAULT_NEW_TAB_CONTAINER);
+// the container of a tab in a group: the two questions of docs/DESIGN-GROUPS.md §9
 
-    if (cookieStoreId === groupCookieStoreId || Containers.isTemporary(cookieStoreId)) {
+// a tab and the settings of its group, in the ids of the browser
+function getContainerContext(
+    {url, cookieStoreId},
+    {newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen}
+) {
+    if (newTabContainer == null || ifDifferentContainerReOpen == null || excludeContainersForReOpen == null) {
+        throw logger.error('group must have newTabContainer, ifDifferentContainerReOpen and excludeContainersForReOpen');
+    }
+
+    const {cookieStoreId: groupCookieStoreId} = Containers.get(newTabContainer, Constants.NEW_GROUP.newTabContainer);
+
+    let excludedCookieStoreIds = [];
+
+    if (Containers.get(cookieStoreId)) {
+        excludedCookieStoreIds = excludeContainersForReOpen;
+    }
+
+    return {
+        url,
+        cookieStoreId,
+        defaultCookieStoreId: Constants.DEFAULT_COOKIE_STORE_ID,
+        groupCookieStoreId,
+        isTemporary: Containers.isTemporary(cookieStoreId),
+        ifDifferentContainerReOpen,
+        excludedCookieStoreIds,
+    };
+}
+
+// by the settings of the group: the container of the tab or the one of the group
+function getCookieStoreIdByGroup(containerContext) {
+    const {
+        cookieStoreId,
+        groupCookieStoreId,
+        isTemporary,
+        ifDifferentContainerReOpen,
+        excludedCookieStoreIds,
+    } = containerContext;
+
+    if (cookieStoreId === groupCookieStoreId || isTemporary) {
         return cookieStoreId;
     }
 
-    if (ifDifferentContainerReOpen) {
-        const isExcluded = excludeContainersForReOpen.includes(cookieStoreId) && Boolean(Containers.get(cookieStoreId));
-
-        return isExcluded ? cookieStoreId : groupCookieStoreId;
+    if (ifDifferentContainerReOpen && !excludedCookieStoreIds.includes(cookieStoreId)) {
+        return groupCookieStoreId;
     }
 
-    return Containers.isDefault(cookieStoreId) ? groupCookieStoreId : cookieStoreId;
+    return cookieStoreId;
 }
 
-// for a tab that is created or saved: a container that is gone becomes a temporary one (docs/DESIGN-GROUPS.md §9)
-export function getContainerToOpenIn(tab, containerParams) {
-    const cookieStoreId = getNewTabContainer(tab, containerParams);
+// by the address first, then by the group. The caller names the containers: defaultCookieStoreId - no container,
+// isTemporary - the container of the tab is a temporary one
+export function getCookieStoreIdByUrl(containerContext) {
+    if (isWebPageUrl(containerContext.url)) {
+        return getCookieStoreIdByGroup(containerContext);
+    }
 
-    return Containers.get(cookieStoreId, Constants.TEMPORARY_CONTAINER).cookieStoreId;
+    if (Utils.isBrowserPageUrl(getPageUrl(containerContext.url))) {
+        return containerContext.defaultCookieStoreId;
+    }
+
+    return containerContext.cookieStoreId;
+}
+
+// its own container when the tab may stay in it, else the one of the group
+export function getCookieStoreIdForExisting(tab, group, params = {}) {
+    const temporaryIfGone = params.temporaryIfGone ?? false;
+
+    const containerContext = getContainerContext(tab, group);
+    const cookieStoreId = getCookieStoreIdByUrl(containerContext);
+
+    if (temporaryIfGone) {
+        return Containers.get(cookieStoreId, Constants.TEMPORARY_CONTAINER).cookieStoreId;
+    }
+
+    return cookieStoreId;
+}
+
+// the question of a new tab, whatever its address
+export function getCookieStoreIdForNew(tab, group) {
+    const containerContext = getContainerContext(tab, group);
+
+    // the one row the two questions differ in
+    if (Containers.isDefault(tab.cookieStoreId) && !containerContext.ifDifferentContainerReOpen) {
+        return containerContext.groupCookieStoreId;
+    }
+
+    return getCookieStoreIdByGroup(containerContext);
+}
+
+// the container a request or a move into a group leaves a tab in
+export function getCookieStoreIdForReopen(tab, group, isFreshTab) {
+    if (isFreshTab) {
+        return getCookieStoreIdForNew(tab, group);
+    }
+
+    // an open tab: the group decides for a tab of the web alone
+    if (isWebPageUrl(tab.url)) {
+        return getCookieStoreIdForExisting(tab, group);
+    }
+
+    return tab.cookieStoreId;
+}
+
+// the container of a tab in its group, as the data names it: every temporary container is one (docs/DESIGN-GROUPS.md §9)
+export function getCookieStoreIdForCompare(tab, group) {
+    const container = Containers.get(tab.cookieStoreId);
+
+    let cookieStoreId;
+
+    if (container) {
+        cookieStoreId = container.cookieStoreId;
+    } else {
+        cookieStoreId = getCookieStoreIdForExisting(tab, group, {temporaryIfGone: true});
+    }
+
+    if (Containers.isTemporary(cookieStoreId)) {
+        return Constants.TEMPORARY_CONTAINER;
+    }
+
+    return cookieStoreId;
+}
+
+// what a tab takes from its group into create (docs/DESIGN-GROUPS.md §9).
+// tabOrTabs - a tab or a list of tabs, the answer has the same form
+
+function getGroupKeys({id, newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen}) {
+    return {groupId: id, newTabContainer, ifDifferentContainerReOpen, excludeContainersForReOpen};
+}
+
+function assignGroupKeys(tabOrTabs, groupKeys) {
+    if (Array.isArray(tabOrTabs)) {
+        return tabOrTabs.map(tab => Object.assign(tab, groupKeys));
+    }
+
+    return Object.assign(tabOrTabs, groupKeys);
+}
+
+// a tab that comes with its own container
+export function assignGroupKeysForExisting(tabOrTabs, group) {
+    const groupKeys = getGroupKeys(group);
+
+    return assignGroupKeys(tabOrTabs, groupKeys);
+}
+
+// a new tab of the group: create gives it the container a new tab has to be in
+export function assignGroupKeysForNew(tabOrTabs, group) {
+    const groupKeys = {
+        ...getGroupKeys(group),
+        asNew: true,
+    };
+
+    return assignGroupKeys(tabOrTabs, groupKeys);
 }
 
 // every tab of the browser, the pinned ones and the windows of every type (docs/DESIGN-GROUPS.md §4)
@@ -2096,6 +2317,10 @@ export function getPageUrl(url) {
     return url?.startsWith(Constants.READER_MODE_PAGE)
         ? Utils.getNestedUrl(url) ?? url
         : url;
+}
+
+function isWebPageUrl(url) {
+    return Utils.isWebUrl(getPageUrl(url));
 }
 
 // the url as the addon keeps it (extensions.js)
@@ -2238,9 +2463,7 @@ export async function restoreOldExtensionUrls(parseUrlFunc = null) {
 export async function reconcile(groups, allTabs, containersStorageMap = new Map) {
     using log = logger.start(['info', reconcile], 'groups count:', groups.length, 'allTabs count:', allTabs.length);
 
-    allTabs = allTabs.slice(); // to prevent bugs...
-
-    const sameTabKeys = ['url', 'cookieStoreId'];
+    const freeTabs = new Set(allTabs);
 
     for (const group of groups) {
         if (group.isArchive) {
@@ -2249,32 +2472,35 @@ export async function reconcile(groups, allTabs, containersStorageMap = new Map)
 
         log.log('reconcile group', group.id, 'tabs count:', group.tabs.length);
 
-        const newTabParams = Groups.getNewTabParams(group);
+        // a saved tab and an open one are the same tab by the address and the container (docs/DESIGN-GROUPS.md §7)
+        const getSameTabKey = tab => `${tab.url}\n${getCookieStoreIdForCompare(tab, group)}`;
+        const freeTabsByKey = Map.groupBy(freeTabs, getSameTabKey);
+
         const sessionPromises = [];
         const savedTabs = group.tabs;
         const tabs = [];
 
         for (const tab of savedTabs) {
             tab.groupId = group.id;
-            tab.cookieStoreId = await Containers.findExistOrCreateSimilar(tab.cookieStoreId, null, containersStorageMap);
 
-            const winTabIndex = allTabs.findIndex(winTab => isSame(winTab, tab, sameTabKeys));
+            const winTab = freeTabsByKey.get(getSameTabKey(tab))?.shift();
 
-            if (winTabIndex !== -1) {
-                const [winTab] = allTabs.splice(winTabIndex, 1);
+            if (winTab) {
+                freeTabs.delete(winTab);
 
                 // the adopted tab takes the source's sub-group - its own belongs to the old group
                 delete winTab.subGroupId;
                 sessionPromises.push(Cache.setTabSession(winTab, tab));
                 tabs.push(winTab);
             } else {
-                tabs.push({
+                tab.cookieStoreId = await Containers.findExistOrCreateSimilar(tab.cookieStoreId, null, containersStorageMap);
+
+                tabs.push(assignGroupKeysForExisting({
                     ...tab,
-                    new: true,
+                    missing: true,
                     active: null,
                     index: null,
-                    ...newTabParams,
-                });
+                }, group));
             }
         }
 

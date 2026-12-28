@@ -2754,7 +2754,7 @@ of the run.
 - after the new containers, hid: alive, container the removed container, hidden true, discarded true, status complete
 - tabs.create in the removed container: rejected - No cookie store exists with ID firefox-container-58
 
-### 73. IceCat names its default container `icecat-default` and its containers `icecat-container-N`; a `tabs.create` with `firefox-default` is refused there (R51.01–R51.03)
+### 73. IceCat names its default container `icecat-default` and its containers `icecat-container-N`; a `tabs.create` with `firefox-default` is refused there (R51.01–R51.03), as one with `icecat-default` is in Firefox (the developer's word)
 
 From `round-51`, run in December 2026 on IceCat 153.9.0, Linux. A fact of that browser alone: the
 round runs in any browser and expects what was recorded for the browser of the run, told by the
@@ -2772,10 +2772,12 @@ number.
 - **`tabs.create({cookieStoreId: 'icecat-default'})` is taken**, the tab is in `icecat-default`.
 - **`tabs.create({cookieStoreId: 'firefox-default'})` is refused**: `Illegal cookieStoreId:
   firefox-default`. The name of the default container of another browser is no name here.
+- **Firefox refuses `icecat-default` the same way**: `tabs.create({cookieStoreId:
+  'icecat-default'})` rejects with `Illegal cookieStoreId: icecat-default`. By the word of the
+  developer, a call in the console of an add-on in Firefox, December 2026; no round measures it.
 
 Tested exactly this: a profile with the four containers it came with, the tabs on `about:blank`,
-created by the background in a window of the test. What Firefox answers to `icecat-default` was
-not part of the run.
+created by the background in a window of the test.
 
 R51.01:
 
@@ -2807,6 +2809,190 @@ R51.03:
     0ms  action                                       contextualIdentities.create, then tabs.create in that container
   117ms  contextualIdentities.create                  resolved  cookieStoreId icecat-container-N
   131ms  tabs.create({cookieStoreId: the container})  resolved  cookieStoreId icecat-container-N
+```
+
+### 74. `contextualIdentities.create` takes the colors and the icons `getSupportedColors()` and `getSupportedIcons()` name and refuses a name they do not; the former color names `toolbar` and `turquoise` are not named, yet taken, and the container comes back as `gray` and `cyan` (R52.01–R52.03)
+
+From `round-52`, run in December 2026 on Firefox 163.0, Windows. No window scene; every call is a
+line of the log, with what it resolved or was refused with.
+
+- **The answers are lists of objects**: a color has its name in `color` and its code in `colorCode`,
+  an icon has its name in `icon`. The first color is `gray`, the first icon is `fingerprint`.
+- **A color or an icon the answers do not name is refused**: `Invalid color name … for container`,
+  `Invalid icon … for container`. The first color and the first icon of the answers are taken.
+- **`toolbar` and `turquoise` are the former names of `gray` and `cyan`.** `getSupportedColors()`
+  does not name them, `create` takes them, and the created container has the current name.
+
+Tested exactly this: one color and one icon that are not named, the first of each list and the two
+former names. The other colors and icons of the lists were not tried. The lists are those of the
+browser of the run: by the Firefox sources the icon `robot` is not there before 162.
+
+R52.01:
+
+```text
+    0ms  action                getSupportedColors(), getSupportedIcons()
+    1ms  getSupportedColors    resolved  gray #949297, yellow #f3a81e, orange #f4682c, red #ed566e, pink #db54bf, purple #b864ee, violet #764edd, blue #455fe7, cyan #10a4ca, green #008865
+    1ms  getSupportedIcons     resolved  fingerprint, briefcase, dollar, cart, vacation, gift, food, fruit, pet, tree, chill, circle, fence, robot
+```
+
+R52.02:
+
+```text
+    0ms  action                                         create with a color the browser does not name
+    1ms  create({"color":"no-such-color"})              rejected  Invalid color name no-such-color for container
+    0ms  action                                         create with an icon the browser does not name
+    1ms  create({"icon":"no-such-icon"})                rejected  Invalid icon no-such-icon for container
+    0ms  action                                         create with the first color and the first icon of the answers
+    3ms  create({"color":"gray","icon":"fingerprint"})  resolved  color gray, icon fingerprint
+```
+
+R52.03:
+
+```text
+    0ms  action                         create with the color toolbar
+    1ms  create({"color":"toolbar"})    resolved  color gray, icon fingerprint
+    0ms  action                         create with the color turquoise
+    3ms  create({"color":"turquoise"})  resolved  color cyan, icon fingerprint
+```
+
+### 76. A tab a page opens — by `window.open` or by a user's middle-click on a link — is born in the container of that page; a tab the user opens with Ctrl+T is born in no container, whatever container the active tab is in (R21.06–R21.08)
+
+From three tests of `round-21`, run in December 2026 on Firefox 163.0, Windows. Each makes a new
+tab the add-on does not create, once from a tab in no container and once from a tab in a container
+the test made, and reads the container of the new tab at three moments: in the tab `tabs.onCreated`
+carries, in `cookieStoreId` of the details of its first `webRequest.onBeforeRequest`, and by
+`tabs.get` after the load.
+
+- **A tab opened from a page takes the container of the page.** `window.open` from a page of the
+  add-on (R21.06) and a middle-click on the only link of a web page (R21.07): from a page in no
+  container the new tab is in no container, from a page in the container it is in that container.
+  The three moments tell the same: the tab is born there, it does not get there later.
+- **Ctrl+T gives a tab in no container** (R21.08), with a tab of the container active as with a tab
+  in no container. The tab shows `about:newtab` and makes no request: the blocking
+  `webRequest.onBeforeRequest` listener of the test was armed and never called.
+
+Tested exactly this: `window.open(url, '_blank')` from a page of the add-on, a middle-click on a
+link of a web page, and Ctrl+T, in a clean profile with the settings of the browser as they are.
+Not tried: a link with `target="_blank"`, "Open Link in New Tab" and "Open Link in New Container
+Tab" of the context menu, the new-tab button of the tab strip, a link another application hands to
+the browser, and a browser set to ask for a container at every new tab.
+
+The opener of each of these tabs — BEHAVIOR-OPENER.md §22.
+
+The lines are the notes of the tests; `the container` is the container the test made.
+
+R21.06:
+
+```text
+fromPlain, made from plainPage of firefox-default: at tabs.onCreated firefox-default, in the first request firefox-default, after the load firefox-default
+fromBoxed, made from boxedPage of the container: at tabs.onCreated the container, in the first request the container, after the load the container
+```
+
+R21.07:
+
+```text
+fromPlain, made from plain of firefox-default: at tabs.onCreated firefox-default, in the first request firefox-default, after the load firefox-default
+fromBoxed, made from boxed of the container: at tabs.onCreated the container, in the first request the container, after the load the container
+```
+
+R21.08, with the events of the two new tabs:
+
+```text
+ 2639ms  tabs.onCreated        newByPlain  index:2 url:about:newtab status:complete
+ 4345ms  tabs.onCreated        newByBoxed  index:3 url:about:newtab status:complete
+```
+
+```text
+newByPlain, made from plain of firefox-default: at tabs.onCreated firefox-default, in the first request no request, after the load firefox-default
+newByBoxed, made from boxed of the container: at tabs.onCreated firefox-default, in the first request no request, after the load firefox-default
+```
+
+### 77. With an add-on that replaces the new tab page, a tab the user opens with Ctrl+T is born on `about:blank` and then loads the page of that add-on, a `moz-extension://` address, without a request; `browserSettings.newTabPageOverride` names that page (R21.09 with a new tab add-on)
+
+From one test of `round-21`, run in December 2026 on Firefox 163.0, Windows, on purpose in a profile
+with one more enabled add-on, which replaces the new tab page (`chrome_url_overrides.newtab`, its
+page is `html/newtab.html`). The user presses Ctrl+T once; the test reads the address of the new tab
+in the tab `tabs.onCreated` carries, in its `tabs.onUpdated` and by `tabs.get` once the tab has come
+to rest, with a blocking `webRequest.onBeforeRequest` listener armed, and asks
+`browserSettings.newTabPageOverride` for the page the browser names as its new tab page.
+
+- **The tab is born on `about:blank`**, status `complete`, and not on `about:newtab`, as a tab of a
+  clean profile is (§76, R21.08).
+- **It then loads the page of the add-on**: `{status: loading}` 5 ms after `tabs.onCreated`, the
+  `moz-extension://` address 16 ms after it, `{status: complete}` 23 ms after it. From then on the
+  tab tells that address: the browser does not pass the page of an add-on off as `about:newtab`.
+- **No request**: the listener was never called, as for any page of an add-on (§21).
+- **`browserSettings.newTabPageOverride` names the same address** the tab tells at rest.
+- The tab is in no container and has no opener, as in a clean profile (§76, BEHAVIOR-OPENER.md §22).
+
+So a new tab of such a profile tells a non-empty address before the user has loaded anything into it.
+
+Tested exactly this: Ctrl+T, one add-on of that kind. Not tried: the new-tab button of the tab strip,
+a new window, and an add-on that replaces the home page (`chrome_settings_overrides`). In a profile
+without such an add-on the test only prints. In the manual test the clock starts at the question, so
+only the distances between events mean anything.
+
+| tab index | 0 | 1 |
+| - | - | - |
+| before | plain* | |
+| `USER: Ctrl+T while plain is the active tab` | | |
+| after | plain | ➕newTab* |
+
+```text
+15834ms  tabs.onCreated        newTab  index:1 url:about:blank status:complete
+15839ms  tabs.onUpdated        newTab  {status: loading}
+15850ms  tabs.onUpdated        newTab  {status: loading, url: moz-extension://<other uuid>/html...}
+15857ms  tabs.onUpdated        newTab  {status: complete}
+```
+
+```text
+other add-ons enabled in the profile: 1
+browserSettings.newTabPageOverride names moz-extension://<other uuid>/html/newtab.html
+newTab: at tabs.onCreated url:about:blank status:complete, at rest url:moz-extension://<other uuid>/html/newtab.html status:complete
+newTab at rest tells the page browserSettings.newTabPageOverride names: true
+newTab, made from plain of firefox-default: at tabs.onCreated firefox-default, in the first request no request, after the load firefox-default
+newTab: opener at tabs.onCreated none, now none
+```
+
+### 78. With the browser set to open new tabs as a blank page, a tab the user opens with Ctrl+T still tells `about:newtab`: it is born on `about:blank` and gets that address 10 ms later, and `browserSettings.newTabPageOverride` names `about:newtab` (R21.09 with the setting)
+
+From the same test of `round-21`, run in December 2026 on Firefox 163.0, Windows, in a profile with
+no other add-on and the setting of the browser "New tabs: Blank page" (about:preferences, Home).
+
+- **The tab is born on `about:blank`**, status `complete`, as with an add-on that replaces the new
+  tab page (§77), and not on `about:newtab`, as with the settings of the browser as they are (§76).
+- **It then gets the address `about:newtab`**: `{status: loading}` 5 ms after `tabs.onCreated`,
+  the address 10 ms after it, `{status: complete}` 20 ms after it. The page it shows is blank, the
+  address is not `about:blank`.
+- **`browserSettings.newTabPageOverride` names `about:newtab`**, the address the tab tells at rest.
+- No request, no container, no opener, as in §76 and §77.
+
+So an empty new tab is told from a tab on `about:blank` by its address under this setting too.
+
+Tested exactly this: Ctrl+T. Not tried: `tabs.create` without a url under this setting, and a home
+page set to a blank page. In the manual test the clock starts at the question, so only the
+distances between events mean anything.
+
+| tab index | 0 | 1 |
+| - | - | - |
+| before | plain* | |
+| `USER: Ctrl+T while plain is the active tab` | | |
+| after | plain | ➕newTab* |
+
+```text
+ 4969ms  tabs.onCreated        newTab  index:1 url:about:blank status:complete
+ 4974ms  tabs.onUpdated        newTab  {status: loading}
+ 4979ms  tabs.onUpdated        newTab  {status: loading, url: about:newtab}
+ 4989ms  tabs.onUpdated        newTab  {status: complete}
+```
+
+```text
+other add-ons enabled in the profile: 0
+browserSettings.newTabPageOverride names about:newtab
+newTab: at tabs.onCreated url:about:blank status:complete, at rest url:about:newtab status:complete
+newTab at rest tells the page browserSettings.newTabPageOverride names: true
+newTab, made from plain of firefox-default: at tabs.onCreated firefox-default, in the first request no request, after the load firefox-default
+newTab: opener at tabs.onCreated none, now none
 ```
 
 ---
@@ -2848,9 +3034,10 @@ R51.03:
   leaves the bare page address behind (§54) — so the address is measured as a string, before a
   `URL` object is asked to hold it. The stub pages need no background page, so they live in
   any container (§19).
-- **The container never depends on the url** (§17): `Tabs.getNewTabContainer` decides from
-  `cookieStoreId` and the group's rules alone. Whether a tab may be destroyed and recreated is a
-  different question, and `onBeforeTabRequest` only ever asks it about http(s) loads (§21).
+- **The browser opens every url class in a container** (§17), so the url forces no container on a
+  tab. The add-on sees only the http(s) loads of a tab (§21), so a group decides the container of
+  a tab of the web alone: `Tabs.getCookieStoreIdByUrl` answers by the address first
+  (`DESIGN-GROUPS.md` §9).
 - **The first load of a new tab is announced by `tabs.onCreated` first** (§23), a few
   milliseconds before `onBeforeTabRequest` sees the request, for every way a tab gets made. So
   the group decision of `Tabs.onCreated` is always already in progress when the request handler

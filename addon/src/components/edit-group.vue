@@ -37,7 +37,7 @@ export default {
     data() {
         this.PAGES = Constants.PAGES;
         this.DEFAULT_CONTAINER = Containers.DEFAULT;
-        this.DEFAULT_NEW_TAB_CONTAINER = Groups.DEFAULT_NEW_TAB_CONTAINER;
+        this.NEW_GROUP = Constants.NEW_GROUP;
         this.TEMPORARY_CONTAINER = Containers.TEMPORARY;
         this.GROUP_ICON_VIEW_TYPES = Constants.GROUP_ICON_VIEW_TYPES;
         this.TITLE_VARIABLES = {
@@ -68,11 +68,6 @@ export default {
             },
         };
     },
-    watch: {
-        'group.newTabContainer'(newTabContainer) {
-            this.group.excludeContainersForReOpen = this.group.excludeContainersForReOpen.filter(cookieStoreId => cookieStoreId !== newTabContainer);
-        },
-    },
     computed: {
         isExpandedAfterMoveBlock: {
             get() {
@@ -88,6 +83,9 @@ export default {
         },
         isDisabledExportToBookmarks() {
             return this.PAGES.isPopup && !this.permissions.bookmarks;
+        },
+        isExportToBookmarks() {
+            return this.group.exportToBookmarks && this.permissions.bookmarks;
         },
         iconUrlToDisplay() {
             return Groups.getIconUrl({
@@ -143,16 +141,7 @@ export default {
         delete groupToEdit.tabs;
         delete groupToEdit.filteredTabs;
 
-        if (this.isDefaultGroup) {
-            const {defaultCleanGroup} = Groups.getDefaults();
-            this.groupToCompare = defaultCleanGroup;
-        } else {
-            this.groupToCompare = JSON.clone(groupToEdit);
-        }
-
-        if (groupToEdit.exportToBookmarks) {
-            groupToEdit.exportToBookmarks = this.permissions.bookmarks;
-        }
+        this.groupToCompare = JSON.clone(groupToEdit);
 
         this.TITLE_VARIABLES.index = String(groups.length);
 
@@ -170,7 +159,11 @@ export default {
             return !group.isArchive;
         });
 
-        this.offChangedContainers = Containers.on('changed', ({containers}) => this.containers = containers);
+        this.offChangedContainers = Containers.on('changed', ({containers}) => {
+            this.containers = containers;
+            Groups.replaceGoneContainers(this.group);
+            Groups.replaceGoneContainers(this.groupToCompare);
+        });
 
         if (!this.isDefaultGroup) {
             for (const cookieStoreId of [Constants.DEFAULT_COOKIE_STORE_ID, ...Object.keys(this.containers)]) {
@@ -211,6 +204,12 @@ export default {
 
         setFocus() {
             this.$nextTick(() => this.$refs.groupTitle.focus());
+        },
+
+        onNewTabContainerChanged() {
+            const {newTabContainer} = this.group;
+
+            this.group.excludeContainersForReOpen = this.group.excludeContainersForReOpen.filter(cookieStoreId => cookieStoreId !== newTabContainer);
         },
 
         setIconView(groupIcon) {
@@ -269,11 +268,22 @@ export default {
             }
         },
 
-        async setPermissionsBookmarks(event, groupOptionKey) {
-            if (!this.permissions.bookmarks && event.target.checked) {
-                this.permissions.bookmarks = await Bookmarks.requestPermission();
-                this.group[groupOptionKey] = this.permissions.bookmarks;
+        async setExportToBookmarks(event) {
+            const checkbox = event.target;
+
+            if (checkbox.checked) {
+                if (!this.permissions.bookmarks) {
+                    this.permissions.bookmarks = await Bookmarks.requestPermission();
+                }
+
+                if (this.permissions.bookmarks) {
+                    this.group.exportToBookmarks = true;
+                }
+            } else {
+                this.group.exportToBookmarks = false;
             }
+
+            checkbox.checked = this.isExportToBookmarks;
         },
 
         insertVariableToGroupTitle(variable) {
@@ -431,7 +441,7 @@ export default {
             </span>
         </label>
         <label class="checkbox" :disabled="isDisabledExportToBookmarks">
-            <input type="checkbox" v-model="group.exportToBookmarks" :disabled="isDisabledExportToBookmarks" @click="$event => setPermissionsBookmarks($event, 'exportToBookmarks')" />
+            <input type="checkbox" :checked="isExportToBookmarks" :disabled="isDisabledExportToBookmarks" @click="setExportToBookmarks" />
             <span class="icon-text">
                 <span v-text="lang('exportGroupToBookmarks')"></span>
                 <figure v-if="isDisabledExportToBookmarks" class="icon image is-16x16 cursor-help" :title="lang('noAccessToBookmarks')">
@@ -444,9 +454,9 @@ export default {
     <div class="field">
         <label class="label colon" v-text="lang('alwaysOpenTabsInContainer')"></label>
         <div class="field">
-            <div class="control" :class="{'has-icons-left': group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER}">
+            <div class="control" :class="{'has-icons-left': group.newTabContainer !== NEW_GROUP.newTabContainer}">
                 <div class="select is-fullwidth">
-                    <select v-model="group.newTabContainer">
+                    <select v-model="group.newTabContainer" @change="onNewTabContainerChanged">
                         <option
                             v-for="container in {DEFAULT_CONTAINER, ...containers, TEMPORARY_CONTAINER}"
                             :key="container.cookieStoreId"
@@ -454,7 +464,7 @@ export default {
                             v-text="container.name"></option>
                     </select>
                 </div>
-                <span v-if="group.newTabContainer !== DEFAULT_NEW_TAB_CONTAINER" class="icon is-left">
+                <span v-if="group.newTabContainer !== NEW_GROUP.newTabContainer" class="icon is-left">
                     <figure :class="`image is-16x16 userContext-icon identity-icon-${(containers[group.newTabContainer] ?? TEMPORARY_CONTAINER).icon} identity-color-${(containers[group.newTabContainer] ?? TEMPORARY_CONTAINER).color}`"></figure>
                 </span>
             </div>
@@ -470,8 +480,8 @@ export default {
         <div v-if="group.ifDifferentContainerReOpen" class="field">
             <label class="label colon" v-text="lang('excludeContainersForReOpen')"></label>
             <div class="checkboxes as-column containers">
-                <label class="checkbox" :disabled="group.newTabContainer === DEFAULT_NEW_TAB_CONTAINER">
-                    <input type="checkbox" v-model="group.excludeContainersForReOpen" :value="DEFAULT_CONTAINER.cookieStoreId" :disabled="group.newTabContainer === DEFAULT_NEW_TAB_CONTAINER" />
+                <label class="checkbox" :disabled="group.newTabContainer === NEW_GROUP.newTabContainer">
+                    <input type="checkbox" v-model="group.excludeContainersForReOpen" :value="DEFAULT_CONTAINER.cookieStoreId" :disabled="group.newTabContainer === NEW_GROUP.newTabContainer" />
                     <span class="overflow-wrap-anywhere" v-text="DEFAULT_CONTAINER.name"></span>
                 </label>
                 <label v-for="container in containers" :key="container.cookieStoreId" class="checkbox" :disabled="container.cookieStoreId === group.newTabContainer">

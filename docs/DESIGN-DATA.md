@@ -319,11 +319,31 @@ the keys of a group it lacks the same way. `groups` is in the list too: a storag
 version may hold no list of groups (above), and the entry walks the groups. A value the user had
 is kept and brought to the new form, as `theme` becomes `colorScheme`; a key the user never had
 holds its 6.0 value. A backup file and the cloud get neither filling, and every other step of the
-entry writes a key only when the data holds it or its older form: a backup of version 5 leaves
-the entry with what it held, in the names of the format 6. No gist is older than the format 6,
+entry writes a key only when the data holds it or its older form, the descriptions of containers
+apart (below): a backup of version 5 leaves the entry with what it held, in the names of the
+format 6. No gist is older than the format 6,
 the cloud came with it: for the cloud the entry only sets the rule the entries to come follow.
 Before 5.1 the default group was kept by six settings of its own; data that holds one of them
 holds the default group, and the entry builds `defaultGroupProps` of them.
+
+The browser has renamed two colors of containers, `toolbar` to `gray` and `turquoise` to `cyan`
+(`BEHAVIOR-CREATE-TABS.md` §74), and the entry gives the `containers` of the data the current names. A restore tells a container by its
+color among other things (`DESIGN-GROUPS.md` §7), so under a former name it would not find the
+container the profile has. Only a backup of a version before 6 holds the former names: the storage
+describes no containers, the cloud came with 6, and the oldest browser the format 6 runs in names
+the colors the current way.
+
+A backup of a version before 6 named containers it did not describe: those of its pinned tabs, of
+the exclusions of a group, of the default group, and the removed ones. The id of a container means
+nothing outside the profile that gave it (`DESIGN-GROUPS.md` §7), and the add-on does not know
+where a file comes from. So the entry describes, in a backup file, every container the file names
+and does not describe — in a key of a group or of the default group, in a tab, in a pinned tab —
+by a name that is its id, the color `gray` and the icon `fingerprint`, which every browser the
+format 6 runs in has. The temporary container and "no container" get no description. From there on
+the container is one a backup describes: a restore takes the container of the profile with that
+look or creates it, and never the one the profile has under the id. The storage is left alone: its
+ids are those of the browser itself, and it describes no containers. This is the one key the entry
+gives a file that did not hold it: `containers`.
 
 Its `remove` names every key a version before 6 kept and the format 6 has not. The list was
 checked against the defaults of every released version; that brought in the one key no version
@@ -375,7 +395,7 @@ both the same way: it hands the data to `migrate` as a backup file (§4). A file
 add-on is refused there, and the page asks to update the add-on. A file without `version` or
 without a list of groups with the tabs of each is refused too, and the page tells that the backup
 is wrong; data of an older format is migrated, and holds after it only what it held, in the names
-of the format of the add-on (§4). The restore dialog then hands the background
+of the format of the add-on, and a description of every container it names (§4). The restore dialog then hands the background
 the part the user chose (§8): the groups, `pinnedTabs`, the settings, the hotkeys, and
 `containers` whenever the file has them.
 
@@ -388,8 +408,9 @@ they hold their values of a new install.
 `restoreBackup` trusts the shape of what the dialog hands it (§8). It creates the containers and
 the tabs in the browser, and of what it was handed it writes into the storage the groups and the
 keys of the settings, and no other key, whatever the file holds. A container of the backup that got
-another id here is renamed in the restored groups, in the default group and in the pinned tabs
-alike (`DESIGN-GROUPS.md` §7). Before it starts, the background
+another id here is renamed in the groups, in the default group and in the pinned tabs of the backup
+alike, before anything of this profile joins them (`DESIGN-GROUPS.md` §7). Before it starts, the
+background
 stops hearing the storage, and at its end the add-on reloads (`DESIGN-SETTINGS.md` §2).
 
 - **Without the clearing** it writes the groups — those of the add-on, then the restored ones —
@@ -397,7 +418,8 @@ stops hearing the storage, and at its end the add-on reloads (`DESIGN-SETTINGS.m
   hotkeys with one combination the one of the add-on stays. Every other key of the storage stays
   as it was, `version` too: the storage was whole and stays whole. So a setting the version of
   the backup did not have keeps the value the user has given it since.
-- **With the clearing** the add-on first removes its data — the storage, the values the browser
+- **With the clearing** the add-on first names the temporary containers by the title of a new
+  install (`DESIGN-SETTINGS.md` §6) and removes its data — the storage, the values the browser
   keeps with the tabs and the windows, `localStorage` — and then writes the data of a new install
   (§3) with the groups and the settings of the backup over it, in one write. `version` is a part
   of that data, so the next start finds data of the format of the add-on and migrates nothing. A

@@ -73,7 +73,24 @@ async function init() {
             return;
         }
 
+        offerExclusion(group);
+
         return true;
+    }
+
+    // an exclusion holds only in a group that changes the containers of its tabs
+    function offerExclusion(group) {
+        const excludeCheckbox = $('#exclude-container');
+        const excludeLabel = excludeCheckbox.closest('label');
+
+        if (group.ifDifferentContainerReOpen) {
+            excludeLabel.classList.remove('hidden');
+        } else {
+            excludeLabel.classList.add('hidden');
+            excludeCheckbox.checked = false;
+        }
+
+        updateButtons();
     }
 
     if (asInfo) {
@@ -132,22 +149,28 @@ async function init() {
 
     $('#deny').addEventListener('click', () => openTab(url, anotherCookieStoreId, 'deny', groupId));
     $('#confirm').addEventListener('click', () => openTab(url, destCookieStoreId, 'confirm', undefined, conflictedExtId));
-    $('#exclude-container').addEventListener('change', e => {
-        $('#confirm').disabled = e.target.checked;
 
-        if (e.target.checked) {
-            $('#ignore-origin-id-for-session').checked = $('#deny').disabled = false;
-        }
-    });
-    $('#ignore-origin-id-for-session').addEventListener('change', e => {
-        $('#deny').disabled = e.target.checked;
+    function updateButtons() {
+        $('#confirm').disabled = $('#exclude-container').checked;
+        $('#deny').disabled = !$('#exclude-container').checked;
+    }
 
-        if (e.target.checked) {
-            $('#exclude-container').checked = $('#confirm').disabled = false;
+    function onCheckboxChanged(changedCheckbox, otherCheckbox) {
+        if (changedCheckbox.checked) {
+            otherCheckbox.checked = false;
         }
+
+        updateButtons();
+    }
+
+    $('#exclude-container').addEventListener('change', () => {
+        onCheckboxChanged($('#exclude-container'), $('#ignore-origin-id-for-session'));
     });
-    $('#exclude-container').dispatchEvent(new Event('change'))
-    $('#ignore-origin-id-for-session').dispatchEvent(new Event('change'))
+    $('#ignore-origin-id-for-session').addEventListener('change', () => {
+        onCheckboxChanged($('#ignore-origin-id-for-session'), $('#exclude-container'));
+    });
+
+    onCheckboxChanged($('#exclude-container'), $('#ignore-origin-id-for-session'));
 }
 
 async function openTab(url, cookieStoreId = Constants.DEFAULT_COOKIE_STORE_ID, buttonId = null, groupId = null, conflictedExtId = null) {
@@ -177,7 +200,8 @@ async function openTab(url, cookieStoreId = Constants.DEFAULT_COOKIE_STORE_ID, b
             }
         }
 
-        if (currentTab.cookieStoreId === cookieStoreId) {
+        // the page of a group with the temporary container is open in a temporary one (docs/DESIGN-GROUPS.md §9)
+        if (currentTab.cookieStoreId === cookieStoreId || cookieStoreId === Constants.TEMPORARY_CONTAINER) {
             browser.tabs.update(currentTab.id, {
                 loadReplace: true,
                 url,

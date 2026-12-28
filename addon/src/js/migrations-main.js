@@ -417,6 +417,57 @@ export default [{
 
         migrateTabUrls(data.pinnedTabs ?? []);
 
+        // containers of a backup, by the name of the color
+        {
+            const renamedContainerColors = new Map([
+                ['toolbar', 'gray'],
+                ['turquoise', 'cyan'],
+            ]);
+
+            for (const container of Object.values(data.containers ?? {})) {
+                if (renamedContainerColors.has(container.color)) {
+                    container.color = renamedContainerColors.get(container.color);
+                }
+            }
+        }
+
+        // fill unknown: a container a backup names and does not describe
+        if (!isStorage) {
+            const groups = [...data.groups, data.defaultGroupProps ?? {}];
+            const tabs = [...data.groups.flatMap(group => group.tabs), ...data.pinnedTabs ?? []];
+
+            const namedIds = new Set([
+                ...groups.flatMap(group => [group.newTabContainer, ...group.catchTabContainers ?? [], ...group.excludeContainersForReOpen ?? []]),
+                ...tabs.map(tab => tab.cookieStoreId),
+            ]);
+
+            const unknownIds = Array.from(namedIds).filter(cookieStoreId => {
+                // no container
+                if (!cookieStoreId || cookieStoreId.includes('default')) {
+                    return false;
+                }
+
+                if (cookieStoreId === Constants.TEMPORARY_CONTAINER) {
+                    return false;
+                }
+
+                return !Object.hasOwn(data.containers ?? {}, cookieStoreId);
+            });
+
+            if (unknownIds.length) {
+                data.containers ??= {};
+
+                for (const cookieStoreId of unknownIds) {
+                    data.containers[cookieStoreId] = {
+                        cookieStoreId,
+                        name: cookieStoreId,
+                        color: 'gray',
+                        icon: 'fingerprint',
+                    };
+                }
+            }
+        }
+
         // defaultGroupProps, by data shape
 
         // before 5.1 the default group was kept by these settings

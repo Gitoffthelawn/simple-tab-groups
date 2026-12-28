@@ -760,7 +760,7 @@ export async function tryRestoreMissedTabs(actionLoading = true) {
 
         // the created tabs join the live tabs of the group even when no record matches one of them (docs/DESIGN-GROUPS.md §2)
         const liveTabs = liveTabsByGroup.get(groupId) ?? [];
-        const newTabParams = {...Groups.getNewTabParams(group), windowId: liveTabs[0]?.windowId};
+        const windowId = liveTabs[0]?.windowId;
 
         const tabs = savedTabs.map(tab => {
             const existTab = liveTabs.find(t => !existTabs.has(t) && Tabs.isSame(tab, t));
@@ -770,14 +770,14 @@ export async function tryRestoreMissedTabs(actionLoading = true) {
                 return existTab;
             }
 
-            return {
+            return Tabs.assignGroupKeysForExisting({
                 ...tab,
-                ...newTabParams,
-                new: true,
-            };
+                windowId,
+                missing: true,
+            }, group);
         });
 
-        const needRestoreGroupCount = tabs.filter(tab => tab.new).length;
+        const needRestoreGroupCount = tabs.filter(tab => tab.missing).length;
 
         using logCreate = log.start('creating and settle tabs for group', groupId, 'tabs count:', needRestoreGroupCount);
         const creation = await Tabs.createMultiple(tabs, {createMissing: true, hideUnloaded: false});

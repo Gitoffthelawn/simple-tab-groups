@@ -256,7 +256,7 @@ export async function openInGroup(groupId, info) {
             tabToCreate.windowId = group.tabs[0]?.windowId;
         }
 
-        const {created} = await Tabs.createMultiple(Groups.setNewTabsParams(tabsToCreate, group), {
+        const {created} = await Tabs.createMultiple(Tabs.assignGroupKeysForNew(tabsToCreate, group), {
             startIndex: await Tabs.getNewTabIndex(group.tabs),
         });
 
@@ -322,7 +322,7 @@ export async function createNewGroup(info) {
 
             if (tabsToCreate.length) {
                 const newGroup = await Groups.add(undefined, undefined, folder.title);
-                await Tabs.createMultiple(Groups.setNewTabsParams(tabsToCreate, newGroup));
+                await Tabs.createMultiple(Tabs.assignGroupKeysForNew(tabsToCreate, newGroup));
                 groupsCreatedCount++;
             }
         }
